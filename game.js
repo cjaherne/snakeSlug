@@ -37,7 +37,7 @@ const SLUG_BASE_GRID = 24;    // 24x24 for sharper features and weapons
 const INITIAL_PATCH_SIZE = 3;  // Smaller starting groups = distinct warbands
 const TOTAL_SLUGS = 4;
 const TRAITS_PER_SLUG = 7;
-const MAX_SLUGS_PER_PLAYER = 10;
+const MAX_SLUGS_PER_PLAYER = 4;  // Small gangs, not swarms
 const POINTS_BUDGET = 35;
 
 // Species IDs: 0 = empty, 1–4 = the 4 active slugs
@@ -188,7 +188,7 @@ function pickWeapon(attrs) {
   for (const w of WEAPON_TRAITS) {
     let score = 0;
     for (const a of w.attrs) score += v(a) * (2 - w.priority * 0.3);
-    if (score > best.score && score >= 6) best = { weapon: w.id, score };
+    if (score > best.score && score >= 4) best = { weapon: w.id, score };
   }
   return best.weapon;
 }
@@ -795,64 +795,16 @@ function render(displayGrid = grid, effects = true) {
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, w, h);
 
-  // Draw death effects (death-frame sprite + red burst as warband dissolves)
-  if (effects && deathEffects.length > 0) {
-    for (const d of deathEffects) {
-      const { x, y } = cellToPixel(d.gx, d.gy);
-      const cx = x + CELL_SIZE/2;
-      const cy = y + CELL_SIZE/2;
-      const size = SLUG_SPRITE_SIZE * 0.8 * (1 - d.progress);
-      const alpha = 1 - d.progress;
-      const sprite = speciesSprites[d.speciesId];
-      if (sprite) {
-        ctx.globalAlpha = alpha;
-        ctx.drawImage(sprite, FRAME_DEATH * SLUG_SPRITE_SIZE, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE,
-          cx - size/2, cy - size/2, size, size);
-        ctx.globalAlpha = 1;
-      }
-      const radius = (1 - d.progress) * CELL_SIZE * 2;
-      ctx.globalAlpha = alpha * 0.7;
-      ctx.fillStyle = `rgba(255, 80, 80, 0.6)`;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = `rgba(255, 150, 150, 0.4)`;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-  }
+  // No death/birth particle effects — keeps screen clean for small-gangs-at-war look
 
-  // Draw birth effects (warband emerges)
-  if (effects && birthEffects.length > 0) {
-    for (const b of birthEffects) {
-      const { x, y } = cellToPixel(b.gx, b.gy);
-      const [r, g, bl] = COLORS[b.speciesId] || COLORS[0];
-      const scale = 0.2 + b.progress * 0.8;
-      const alpha = 0.6 + (1 - b.progress) * 0.4;
-      const size = SLUG_SPRITE_SIZE * 0.8 * scale;
-      const offset = (CELL_SIZE - size) / 2;
-      ctx.globalAlpha = alpha;
-      const sprite = speciesSprites[b.speciesId];
-      if (sprite) {
-        ctx.drawImage(sprite, FRAME_IDLE0 * SLUG_SPRITE_SIZE, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, x + offset, y + offset, size, size);
-      } else {
-        ctx.fillStyle = `rgba(${r},${g},${bl},0.9)`;
-        ctx.fillRect(x + offset, y + offset, size, size);
-      }
-      ctx.globalAlpha = 1;
-    }
-  }
-
-  // ─── Draw slug warbands (one anthropomorphic slug per cluster, max 10 per player) ───
+  // ─── Draw slug warbands (one slug per cluster, max 4 per player, larger sizes) ───
   let warbands = findWarbands(displayGrid);
   warbands = capWarbandsPerPlayer(warbands);
   ctx.imageSmoothingEnabled = false;
 
-  const minUnitSize = 24;
-  const maxUnitSize = 56;
-  const sizeScale = (count) => Math.min(maxUnitSize, minUnitSize + Math.sqrt(count) * 6);
+  const minUnitSize = 40;   // Always readable
+  const maxUnitSize = 80;   // Big gangs stand out
+  const sizeScale = (count) => Math.min(maxUnitSize, minUnitSize + Math.sqrt(count) * 5);
 
   for (const wb of warbands) {
     const sprite = speciesSprites[wb.speciesId];
@@ -870,6 +822,15 @@ function render(displayGrid = grid, effects = true) {
     // Frame selection: idle0/idle1 cycle, combat when adjacent to enemy
     const frameIndex = inCombat ? FRAME_COMBAT : (Math.floor(animTime * 2) % 2);
     const frameX = frameIndex * SLUG_SPRITE_SIZE;
+
+    // Light species tint behind slug so gangs read at a glance
+    const [cr, cg, cb] = COLORS[wb.speciesId] || COLORS[0];
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+    ctx.beginPath();
+    ctx.arc(px + size/2, py + size/2 + bob, size * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
 
     ctx.save();
     ctx.translate(px + size / 2, py + size / 2 + bob);
@@ -963,14 +924,7 @@ function simLoop(timestamp = 0) {
         prevGridForEffects = grid.map(row => [...row]);
         step();
         // Detect deaths and births
-        for (let y = 0; y < GRID_H; y++) {
-          for (let x = 0; x < GRID_W; x++) {
-            const was = prevGridForEffects[y][x];
-            const now = grid[y][x];
-            if (was > 0 && now === 0) deathEffects.push({ gx: x, gy: y, speciesId: was, progress: 0 });
-            if (was === 0 && now > 0) birthEffects.push({ gx: x, gy: y, speciesId: now, progress: 0 });
-          }
-        }
+        // Death/birth effects disabled for clean small-gangs look
       }
       lastStepTime = timestamp;
     }
