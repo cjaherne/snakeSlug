@@ -33,7 +33,7 @@ const GRID_W = 80;
 const GRID_H = 60;
 const CELL_SIZE = 20;
 const SLUG_SPRITE_SIZE = 48;  // Scaled up for anthropomorphic units
-const SLUG_BASE_GRID = 16;    // Larger base for arms, antenna, body detail
+const SLUG_BASE_GRID = 24;    // 24x24 for sharper features and weapons
 const INITIAL_PATCH_SIZE = 3;  // Smaller starting groups = distinct warbands
 const TOTAL_SLUGS = 4;
 const TRAITS_PER_SLUG = 7;
@@ -51,7 +51,7 @@ const COLORS = {
 let currentAttributes = [];
 let numHumanPlayers = 2;
 let allSlugs = [];  // 4 entries: { attrs, name, isHuman }; species ID = index + 1
-let speciesSprites = {};  // speciesId -> ImageBitmap or canvas for pixel-art
+let speciesSprites = {};  // speciesId -> sprite sheet canvas (4 frames: idle0, idle1, combat, death)
 let grid = [];
 let nextGrid = [];
 let generation = 0;
@@ -194,6 +194,19 @@ function pickWeapon(attrs) {
 }
 
 // ─── Pick body shape from dominant trait ───
+function scaleBodyTemplate(template16, outSize) {
+  const inSize = 16;
+  const out = Array(outSize).fill(null).map(() => Array(outSize).fill(0));
+  for (let y = 0; y < outSize; y++) {
+    for (let x = 0; x < outSize; x++) {
+      const sy = Math.floor(y * inSize / outSize);
+      const sx = Math.floor(x * inSize / outSize);
+      if (template16[sy] && template16[sy][sx]) out[y][x] = 1;
+    }
+  }
+  return out;
+}
+
 function pickBodyShape(attrs) {
   const v = (id) => attrs[id] ?? 0;
   const shapes = [
@@ -207,9 +220,16 @@ function pickBodyShape(attrs) {
   return shapes.reduce((a, b) => a.score >= b.score ? a : b).id;
 }
 
+// Frame IDs for sprite sheet
+const FRAME_IDLE0 = 0;
+const FRAME_IDLE1 = 1;
+const FRAME_COMBAT = 2;
+const FRAME_DEATH = 3;
+const FRAME_COUNT = 4;
+
 // ─── Generate anthropomorphic pixel-art slug sprite ───
-// Highly variable: body shape, antenna, arms, eyes, expression, and pixel weapons.
-function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
+// frameId: 0=idle0, 1=idle1, 2=combat, 3=death
+function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE, frameId = 0) {
   const v = (id) => attrs[id] ?? 5;
   const S = SLUG_BASE_GRID;
   const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight, 4=arm, 5=weapon
@@ -234,7 +254,15 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   const bodyShape = pickBodyShape(attrs);
   const weapon = pickWeapon(attrs);
 
-  // ─── Variable body templates by shape ───
+  // Frame-specific overrides
+  const isCombat = frameId === FRAME_COMBAT;
+  const isDeath = frameId === FRAME_DEATH;
+  const isIdle1 = frameId === FRAME_IDLE1;
+
+  // Scale factor from 16 to S (24)
+  const scaleCoord = (v) => Math.round(v * S / 16);
+
+  // ─── Variable body templates by shape (16x16 base, scaled to S) ───
   const bodyTemplates = {
     blocky: [  // broad, square shoulders, thick
       [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
@@ -345,7 +373,8 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
       [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
     ],
   };
-  const body = bodyTemplates[bodyShape] || bodyTemplates.upright;
+  const body16 = bodyTemplates[bodyShape] || bodyTemplates.upright;
+  const body = scaleBodyTemplate(body16, S);
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       if (body[y] && body[y][x]) pix[y][x] = 1;
@@ -355,63 +384,71 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   // ─── Variable antenna: length and style ───
   const longAntenna = v('curiosity') >= 7 || v('intelligence') >= 7;
   const singleAntenna = hasCunning;
+  const c7 = scaleCoord(7), c8 = scaleCoord(8), c5 = scaleCoord(5), c10 = scaleCoord(10);
+  const c6 = scaleCoord(6), c9 = scaleCoord(9);
   if (singleAntenna) {
-    pix[0][7] = 2; pix[0][8] = 2; pix[1][7] = 1; pix[1][8] = 1;
-    if (longAntenna) { pix[0][6] = 2; pix[0][9] = 2; pix[0][5] = 2; pix[0][10] = 2; }
+    pix[0][c7] = 2; pix[0][c8] = 2; pix[1][c7] = 1; pix[1][c8] = 1;
+    if (longAntenna) { pix[0][c6] = 2; pix[0][c9] = 2; pix[0][c5] = 2; pix[0][c10] = 2; }
   } else {
     const l = Math.floor(S/2) - 1, r = Math.floor(S/2) + 2;
     pix[0][l] = 2; pix[0][r] = 2; pix[1][l] = 1; pix[1][r] = 1;
-    pix[0][l-1] = 2; pix[0][r+1] = 2;
-    if (longAntenna) { pix[0][l-2] = 2; pix[0][r+2] = 2; }
+    pix[0][Math.max(0,l-1)] = 2; pix[0][Math.min(S-1,r+1)] = 2;
+    if (longAntenna) { pix[0][Math.max(0,l-2)] = 2; pix[0][Math.min(S-1,r+2)] = 2; }
   }
 
-  // ─── Arms: position varies (raised for combat traits) ───
-  const armsRaised = determined || weapon;
-  const armRow = armsRaised ? 5 : 7;
-  pix[armRow][0] = 4; pix[armRow][1] = 4; pix[armRow+1][0] = 4;
-  pix[armRow][14] = 4; pix[armRow][15] = 4; pix[armRow+1][15] = 4;
-  if (bodyShape === 'blocky' || bodyShape === 'thick') {
-    pix[armRow+2][0] = 4; pix[armRow+2][15] = 4;
+  // ─── Arms: position varies (raised for combat traits or combat frame) ───
+  const armsRaised = isDeath ? false : (isCombat || determined || weapon);
+  const armRow = armsRaised ? scaleCoord(5) : scaleCoord(7);
+  const armL0 = scaleCoord(0), armL1 = scaleCoord(1), armR0 = scaleCoord(14), armR1 = scaleCoord(15);
+  pix[armRow][armL0] = 4; pix[armRow][armL1] = 4; pix[armRow+1][armL0] = 4;
+  pix[armRow][armR0] = 4; pix[armRow][armR1] = 4; pix[armRow+1][armR1] = 4;
+  if ((bodyShape === 'blocky' || bodyShape === 'thick') && armRow + 2 < S) {
+    pix[armRow+2][armL0] = 4; pix[armRow+2][armR1] = 4;
   }
 
   // ─── Eyes: size and style ───
-  const eyeColL = hasCunning ? 4 : 3;
-  const eyeColR = hasCunning ? 11 : 12;
+  const eyeColL = hasCunning ? scaleCoord(4) : scaleCoord(3);
+  const eyeColR = hasCunning ? scaleCoord(11) : scaleCoord(12);
   const eyeVal = 2;
+  const eyeRow = scaleCoord(2);
   if (bigEyes) {
     for (let dy = 0; dy <= 1; dy++)
       for (let dx = 0; dx <= 1; dx++) {
-        pix[2+dy][eyeColL+dx] = eyeVal; pix[2+dy][eyeColR+dx] = eyeVal;
+        if (eyeRow+dy < S && eyeColL+dx < S) pix[eyeRow+dy][eyeColL+dx] = eyeVal;
+        if (eyeRow+dy < S && eyeColR+dx < S) pix[eyeRow+dy][eyeColR+dx] = eyeVal;
       }
-    if (hasCharisma) pix[2][eyeColL] = 0;
+    if (hasCharisma && eyeRow < S) pix[eyeRow][eyeColL] = 0;
   } else {
-    pix[2][eyeColL] = eyeVal; pix[2][eyeColL+1] = eyeVal;
-    pix[2][eyeColR] = eyeVal; pix[2][eyeColR+1] = eyeVal;
+    pix[eyeRow][eyeColL] = eyeVal; if (eyeColL+1 < S) pix[eyeRow][eyeColL+1] = eyeVal;
+    pix[eyeRow][eyeColR] = eyeVal; if (eyeColR+1 < S) pix[eyeRow][eyeColR+1] = eyeVal;
   }
 
   // ─── Expression ───
-  const mouthRow = bodyShape === 'compact' ? 5 : 6;
-  if (hasCharisma) {
-    pix[mouthRow][5] = 2; pix[mouthRow][6] = 2; pix[mouthRow][7] = 2;
-    pix[mouthRow][8] = 2; pix[mouthRow][9] = 2; pix[mouthRow][10] = 2;
+  const mouthRow = bodyShape === 'compact' ? scaleCoord(5) : scaleCoord(6);
+  const m5 = scaleCoord(5), m10 = scaleCoord(10), m6 = scaleCoord(6), m7 = scaleCoord(7), m8 = scaleCoord(8), m9 = scaleCoord(9);
+  if (hasCharisma && mouthRow < S) {
+    for (let mx = m5; mx <= m10 && mx < S; mx++) pix[mouthRow][mx] = 2;
   } else if (determined || hasToughness) {
-    pix[mouthRow][6] = 2; pix[mouthRow][7] = 2; pix[mouthRow][8] = 2; pix[mouthRow][9] = 2;  // line
+    for (let mx = m6; mx <= m9 && mx < S; mx++) pix[mouthRow][mx] = 2;
   } else if (hasCunning) {
-    pix[mouthRow][7] = 2; pix[mouthRow][8] = 2;  // small smirk
+    if (mouthRow < S && m7 < S) pix[mouthRow][m7] = 2;
+    if (mouthRow < S && m8 < S) pix[mouthRow][m8] = 2;
   }
 
   // Regeneration / tough spots
-  if (hasRegen || hasToughness) {
-    pix[7][2] = pix[7][2] === 1 ? 2 : pix[7][2];
-    pix[7][13] = pix[7][13] === 1 ? 2 : pix[7][13];
+  const r7 = scaleCoord(7), r2 = scaleCoord(2), r13 = scaleCoord(13);
+  if ((hasRegen || hasToughness) && r7 < S) {
+    pix[r7][r2] = pix[r7][r2] === 1 ? 2 : pix[r7][r2];
+    pix[r7][r13] = pix[r7][r13] === 1 ? 2 : pix[r7][r13];
   }
 
   // Sliminess highlights
+  const s2 = scaleCoord(2), s4r = scaleCoord(4), s6 = scaleCoord(6), s9 = scaleCoord(9), s11 = scaleCoord(11);
   if (hasSliminess) {
-    pix[2][6] = pix[2][6] === 1 ? 3 : pix[2][6];
-    pix[2][9] = pix[2][9] === 1 ? 3 : pix[2][9];
-    pix[4][4] = pix[4][4] === 1 ? 3 : pix[4][4];
-    pix[4][11] = pix[4][11] === 1 ? 3 : pix[4][11];
+    if (s2 < S && s6 < S) pix[s2][s6] = pix[s2][s6] === 1 ? 3 : pix[s2][s6];
+    if (s2 < S && s9 < S) pix[s2][s9] = pix[s2][s9] === 1 ? 3 : pix[s2][s9];
+    if (s4r < S && s4r < S) pix[s4r][s4r] = pix[s4r][s4r] === 1 ? 3 : pix[s4r][s4r];
+    if (s4r < S && s11 < S) pix[s4r][s11] = pix[s4r][s11] === 1 ? 3 : pix[s4r][s11];
   }
 
   // ─── Color definitions (needed for weapon and draw) ───
@@ -424,9 +461,9 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
     : [Math.min(255, r + 40), Math.min(255, g + 40), Math.min(255, b + 40)];
   const weaponColor = [Math.floor(r * 0.6), Math.floor(g * 0.6), Math.floor(b * 0.6)];
 
-  // ─── Pixel weapons (held in right arm, drawn last) ───
-  if (weapon) {
-    const wx = 12; const wy = armRow;
+  // ─── Pixel weapons (held in right arm, drawn last; hidden in death frame) ───
+  if (weapon && !isDeath) {
+    const wx = scaleCoord(12); const wy = armRow;
     if (weapon === 'sword') {
       pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
       pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5;
@@ -454,7 +491,7 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
       pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
       pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5;
     } else if (weapon === 'shield') {
-      const sx = 1;  // shield on left arm
+      const sx = scaleCoord(1);  // shield on left arm
       pix[armRow][sx] = 5; pix[armRow][sx+1] = 5;
       pix[armRow+1][sx] = 5; pix[armRow+1][sx+1] = 5; pix[armRow+1][sx+2] = 5;
       pix[armRow+2][sx+1] = 5; pix[armRow+2][sx+2] = 5;
@@ -493,7 +530,65 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
       c.fillRect(x * scale, y * scale, Math.ceil(scale), Math.ceil(scale));
     }
   }
+
+  // Outline pass: dark 1px border for readability on busy backgrounds
+  const outlineColor = [Math.max(0, r - 80), Math.max(0, g - 80), Math.max(0, b - 80)];
+  applyPixelOutline(cvs, outlineColor);
   return cvs;
+}
+
+// Generate sprite sheet: horizontal strip [idle0, idle1, combat, death]
+function generateSlugSpriteSheet(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
+  const frameW = outputSize;
+  const cvs = document.createElement('canvas');
+  cvs.width = frameW * FRAME_COUNT;
+  cvs.height = frameW;
+  const ctx = cvs.getContext('2d');
+  for (let f = 0; f < FRAME_COUNT; f++) {
+    const frame = generateSlugPixelArt(attrs, baseColor, outputSize, f);
+    ctx.drawImage(frame, f * frameW, 0);
+  }
+  return cvs;
+}
+
+// Add dark 1px outline around non-transparent pixels (outline drawn behind sprite)
+function applyPixelOutline(cvs, outlineColor) {
+  const ctx = cvs.getContext('2d');
+  const w = cvs.width, h = cvs.height;
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+  const outline = new Uint8Array(w * h);
+
+  // Mark transparent pixels adjacent to opaque pixels as outline
+  const dx = [0, 1, 0, -1], dy = [1, 0, -1, 0];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (data[i + 3] > 0) continue;
+      for (let d = 0; d < 4; d++) {
+        const nx = x + dx[d], ny = y + dy[d];
+        if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+          const ni = (ny * w + nx) * 4;
+          if (data[ni + 3] > 0) {
+            outline[y * w + x] = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const temp = document.createElement('canvas');
+  temp.width = w;
+  temp.height = h;
+  temp.getContext('2d').drawImage(cvs, 0, 0);
+  ctx.fillStyle = `rgb(${outlineColor[0]},${outlineColor[1]},${outlineColor[2]})`;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (outline[y * w + x]) ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  ctx.drawImage(temp, 0, 0);
 }
 
 // ─── Game of Life step with attribute-modified rules ───
@@ -690,15 +785,23 @@ function render(displayGrid = grid, effects = true) {
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, w, h);
 
-  // Draw death effects (warband dissolves)
+  // Draw death effects (death-frame sprite + red burst as warband dissolves)
   if (effects && deathEffects.length > 0) {
     for (const d of deathEffects) {
       const { x, y } = cellToPixel(d.gx, d.gy);
       const cx = x + CELL_SIZE/2;
       const cy = y + CELL_SIZE/2;
-      const radius = (1 - d.progress) * CELL_SIZE * 2;
+      const size = SLUG_SPRITE_SIZE * 0.8 * (1 - d.progress);
       const alpha = 1 - d.progress;
-      ctx.globalAlpha = alpha;
+      const sprite = speciesSprites[d.speciesId];
+      if (sprite) {
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(sprite, FRAME_DEATH * SLUG_SPRITE_SIZE, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE,
+          cx - size/2, cy - size/2, size, size);
+        ctx.globalAlpha = 1;
+      }
+      const radius = (1 - d.progress) * CELL_SIZE * 2;
+      ctx.globalAlpha = alpha * 0.7;
       ctx.fillStyle = `rgba(255, 80, 80, 0.6)`;
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -723,7 +826,7 @@ function render(displayGrid = grid, effects = true) {
       ctx.globalAlpha = alpha;
       const sprite = speciesSprites[b.speciesId];
       if (sprite) {
-        ctx.drawImage(sprite, 0, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, x + offset, y + offset, size, size);
+        ctx.drawImage(sprite, FRAME_IDLE0 * SLUG_SPRITE_SIZE, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, x + offset, y + offset, size, size);
       } else {
         ctx.fillStyle = `rgba(${r},${g},${bl},0.9)`;
         ctx.fillRect(x + offset, y + offset, size, size);
@@ -753,13 +856,17 @@ function render(displayGrid = grid, effects = true) {
     const combatScale = inCombat ? 1.08 : 1;
     const combatSquash = inCombat ? 0.92 : 1;
 
+    // Frame selection: idle0/idle1 cycle, combat when adjacent to enemy
+    const frameIndex = inCombat ? FRAME_COMBAT : (Math.floor(animTime * 2) % 2);
+    const frameX = frameIndex * SLUG_SPRITE_SIZE;
+
     ctx.save();
     ctx.translate(px + size / 2, py + size / 2 + bob);
     ctx.scale(combatScale * combatSquash, combatScale / combatSquash);
     ctx.translate(-(px + size / 2), -(py + size / 2 + bob));
 
     if (sprite) {
-      ctx.drawImage(sprite, 0, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, px, py + bob, size, size);
+      ctx.drawImage(sprite, frameX, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, px, py + bob, size, size);
     } else {
       const [r, g, b] = COLORS[wb.speciesId] || COLORS[0];
       ctx.fillStyle = `rgb(${r},${g},${b})`;
@@ -903,7 +1010,7 @@ function simLoop(timestamp = 0) {
           for (let x = 0; x < GRID_W; x++) {
             const was = prevGridForEffects[y][x];
             const now = grid[y][x];
-            if (was > 0 && now === 0) deathEffects.push({ gx: x, gy: y, progress: 0 });
+            if (was > 0 && now === 0) deathEffects.push({ gx: x, gy: y, speciesId: was, progress: 0 });
             if (was === 0 && now > 0) birthEffects.push({ gx: x, gy: y, speciesId: now, progress: 0 });
           }
         }
@@ -1094,8 +1201,7 @@ document.getElementById('btn-confirm-start').addEventListener('click', () => {
   speciesSprites = {};
   for (let i = 0; i < TOTAL_SLUGS; i++) {
     const baseColor = COLORS[i + 1];
-    const sprite = generateSlugPixelArt(allSlugs[i].attrs, baseColor, SLUG_SPRITE_SIZE);
-    speciesSprites[i + 1] = sprite;
+    speciesSprites[i + 1] = generateSlugSpriteSheet(allSlugs[i].attrs, baseColor, SLUG_SPRITE_SIZE);
   }
 
   simHistory = [grid.map(row => [...row])];
