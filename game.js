@@ -1,0 +1,885 @@
+/**
+ * Slug of Life — Conway's Game of Life with 1–4 player slug survival
+ * Each slug has 7 random attributes that modify survival rules
+ * Always 4 active slugs (human + AI to fill)
+ */
+
+// ─── Attribute Pool: mix of slug biology + anthropomorphic traits ───
+const ATTRIBUTE_POOL = [
+  // Slug traits
+  { id: 'sliminess', name: 'Sliminess', desc: 'Spreads to adjacent empty cells', type: 'slug' },
+  { id: 'slickness', name: 'Slickness', desc: 'Chance to survive when would die', type: 'slug' },
+  { id: 'resilience', name: 'Resilience', desc: 'Survives with more neighbor ranges', type: 'slug' },
+  { id: 'speed', name: 'Speed', desc: 'Reproduces with fewer neighbors', type: 'slug' },
+  { id: 'adaptability', name: 'Adaptability', desc: 'Tolerates overpopulation', type: 'slug' },
+  { id: 'moisture', name: 'Moisture Retention', desc: 'Survives longer in sparse areas', type: 'slug' },
+  { id: 'regeneration', name: 'Regeneration', desc: 'Survives with just 1 neighbor', type: 'slug' },
+  { id: 'toughness', name: 'Toughness', desc: 'Wins cell conflicts', type: 'slug' },
+  { id: 'mucous', name: 'Mucous Production', desc: 'Extra birth chance in crowded areas', type: 'slug' },
+  { id: 'camouflage', name: 'Camouflage', desc: 'Avoids predation by blending in', type: 'slug' },
+  // Anthropomorphic
+  { id: 'charisma', name: 'Charisma', desc: 'Attracts empty cells in competition', type: 'anthropomorphic' },
+  { id: 'intelligence', name: 'Intelligence', desc: 'Smarter placement—birth with 3–4 neighbors', type: 'anthropomorphic' },
+  { id: 'determination', name: 'Determination', desc: 'Second chance when dying', type: 'anthropomorphic' },
+  { id: 'courage', name: 'Courage', desc: 'Expands into risky territory', type: 'anthropomorphic' },
+  { id: 'curiosity', name: 'Curiosity', desc: 'Explores—birth in varied neighbor counts', type: 'anthropomorphic' },
+  { id: 'resourcefulness', name: 'Resourcefulness', desc: 'Thrives with fewer resources', type: 'anthropomorphic' },
+  { id: 'cunning', name: 'Cunning', desc: 'Outcompetes others for cells', type: 'anthropomorphic' },
+  { id: 'empathy', name: 'Empathy', desc: 'Coexists—survives in crowded spaces', type: 'anthropomorphic' },
+];
+
+// Game constants
+const GRID_W = 80;
+const GRID_H = 60;
+const CELL_SIZE = 20;
+const SLUG_SPRITE_SIZE = 18;
+const INITIAL_PATCH_SIZE = 4;
+const TOTAL_SLUGS = 4;
+const TRAITS_PER_SLUG = 7;
+const POINTS_BUDGET = 35;
+
+// Species IDs: 0 = empty, 1–4 = the 4 active slugs
+const COLORS = {
+  0: [13, 20, 13],      // empty - dark
+  1: [255, 107, 157],   // Player 1 - pink
+  2: [107, 157, 255],   // Player 2 - blue
+  3: [255, 184, 107],   // Player 3 - orange
+  4: [107, 255, 157],   // Player 4 - mint
+};
+
+let currentAttributes = [];
+let numHumanPlayers = 2;
+let allSlugs = [];  // 4 entries: { attrs, name, isHuman }; species ID = index + 1
+let speciesSprites = {};  // speciesId -> ImageBitmap or canvas for pixel-art
+let grid = [];
+let nextGrid = [];
+let generation = 0;
+let speciesExtinct = {};
+let lastExtinctionYear = {};
+let simRunning = false;
+let simSpeed = 0.25;  // generations per second (default: 1 step every 4 sec)
+let animationId = null;
+let lastStepTime = 0;
+let simHistory = [];  // for replay
+let replayMode = false;
+let replayFrame = 0;
+
+// Battle effects (driven by grid state)
+let projectiles = [];   // { x, y, dx, dy, speciesId, life }
+let deathEffects = [];  // { gx, gy, progress }
+let birthEffects = [];  // { gx, gy, speciesId, progress }
+let prevGridForEffects = null;
+
+// ─── Utility: pick N random from array ───
+function pickRandom(arr, n) {
+  const shuffled = [...arr].sort(() => Math.random() - 0.5);
+  return shuffled.slice(0, n);
+}
+
+// ─── Get random attribute set (must have mix) ───
+function getRandomAttributes() {
+  const slugTraits = ATTRIBUTE_POOL.filter(a => a.type === 'slug');
+  const anthropo = ATTRIBUTE_POOL.filter(a => a.type === 'anthropomorphic');
+  const fromSlug = pickRandom(slugTraits, Math.min(4, TRAITS_PER_SLUG));
+  const fromAnthro = pickRandom(anthropo, TRAITS_PER_SLUG - fromSlug.length);
+  return [...fromSlug, ...fromAnthro].sort(() => Math.random() - 0.5);
+}
+
+// ─── Compute species rules from attributes ───
+function getSpeciesRules(attrs) {
+  const v = (id) => attrs[id] ?? 5;
+  return {
+    // Survival: [min, max] neighbor count to survive (base 2-3)
+    surviveMin: Math.max(0, 2 - Math.floor((v('resilience') + v('moisture') + v('regeneration') / 2 + v('resourcefulness') / 4) / 7)),
+    surviveMax: Math.min(8, 3 + Math.floor((v('resilience') + v('adaptability') + v('empathy') / 2) / 5)),
+    surviveOnOne: v('regeneration') >= 7,
+    birthNeighbors: v('speed') >= 8 ? 2 : v('speed') >= 5 ? 3 : 4,
+    birthAlsoFour: v('intelligence') >= 7,
+    birthFlexible: v('curiosity') >= 6,
+    spreadChance: (v('sliminess') / 10) * 0.4,
+    deathEscapeChance: (v('slickness') + v('determination')) / 20,
+    surviveOverpop: v('adaptability') >= 6 || v('empathy') >= 7,
+    competition: (v('toughness') + v('charisma') + v('cunning')) / 3,
+    mucousBirth: v('mucous') >= 6,
+    courageBirth: v('courage') >= 7,
+    // Camouflage: small bonus to escape death
+    camouflageBonus: (v('camouflage') / 10) * 0.1,
+  };
+}
+
+// ─── Initialize game ───
+function initGame() {
+  currentAttributes = getRandomAttributes();
+  generation = 0;
+  speciesExtinct = {};
+  lastExtinctionYear = {};
+  grid = Array(GRID_H).fill(null).map(() => Array(GRID_W).fill(0));
+  nextGrid = grid.map(row => [...row]);
+}
+
+// ─── Place initial colony in corner for species 1–4 ───
+const CORNER_REGIONS = [
+  { x0: 0, y0: 0, x1: 9, y1: 9 },                    // top-left (species 1)
+  { x0: GRID_W - 10, y0: 0, x1: GRID_W - 1, y1: 9 }, // top-right (species 2)
+  { x0: 0, y0: GRID_H - 10, x1: 9, y1: GRID_H - 1 }, // bottom-left (species 3)
+  { x0: GRID_W - 10, y0: GRID_H - 10, x1: GRID_W - 1, y1: GRID_H - 1 }, // bottom-right (species 4)
+];
+
+function placeColony(speciesId) {
+  const idx = speciesId - 1;
+  if (idx < 0 || idx >= 4) return;
+  const r = CORNER_REGIONS[idx];
+  const cx = Math.floor((r.x0 + r.x1) / 2);
+  const cy = Math.floor((r.y0 + r.y1) / 2);
+  const half = Math.floor(INITIAL_PATCH_SIZE / 2);
+  for (let dy = -half; dy <= half; dy++) {
+    for (let dx = -half; dx <= half; dx++) {
+      const nx = cx + dx, ny = cy + dy;
+      if (nx >= 0 && nx < GRID_W && ny >= 0 && ny < GRID_H && Math.random() < 0.6) {
+        grid[ny][nx] = speciesId;
+      }
+    }
+  }
+}
+
+// ─── Count neighbors by species ───
+function countNeighbors(g, x, y) {
+  const counts = {};
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const nx = (x + dx + GRID_W) % GRID_W;
+      const ny = (y + dy + GRID_H) % GRID_H;
+      const s = g[ny][nx];
+      counts[s] = (counts[s] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
+function totalNeighbors(counts) {
+  return Object.entries(counts).reduce((s, [k, v]) => k !== '0' ? s + v : s, 0);
+}
+
+function sameSpeciesNeighbors(counts, speciesId) {
+  return counts[speciesId] || 0;
+}
+
+// ─── Generate pixel-art slug sprite from attributes ───
+// baseSize: internal pixel grid (8); outputSize: canvas size (8 for game, 64 for preview)
+function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
+  const v = (id) => attrs[id] ?? 5;
+  const S = 8;  // base grid size
+  const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight
+
+  // Pick dominant attributes for visual traits
+  const topAttrs = Object.entries(attrs || {})
+    .filter(([, val]) => val > 0)
+    .sort((a, b) => (b[1] || 0) - (a[1] || 0))
+    .slice(0, 3)
+    .map(([id]) => id);
+
+  const hasCharisma = topAttrs.includes('charisma') || v('charisma') >= 7;
+  const hasToughness = topAttrs.includes('toughness') || v('toughness') >= 7;
+  const hasCunning = topAttrs.includes('cunning') || v('cunning') >= 7;
+  const hasSpeed = topAttrs.includes('speed') || v('speed') >= 7;
+  const hasResilience = topAttrs.includes('resilience') || v('resilience') >= 7;
+  const hasSliminess = topAttrs.includes('sliminess') || v('sliminess') >= 6;
+  const hasRegen = topAttrs.includes('regeneration') || v('regeneration') >= 6;
+  const hasCamouflage = topAttrs.includes('camouflage') || v('camouflage') >= 6;
+  const bigEyes = v('intelligence') >= 6 || v('curiosity') >= 6;
+  const boldLook = v('courage') >= 7 || v('determination') >= 7;
+
+  // Body shape: toughness=blocky, speed=lean, resilience=thick
+  const bodyShape = hasToughness ? 'blocky' : hasSpeed ? 'lean' : hasResilience ? 'thick' : 'round';
+  const bodyCells = [
+    [2,3,3,3,3,3,3,2], [3,1,1,1,1,1,1,3], [3,1,1,1,1,1,1,3],
+    [3,1,1,1,1,1,1,3], [3,1,1,1,1,1,1,3], [3,1,1,1,1,1,1,3],
+    [3,1,1,1,1,1,1,3], [2,3,3,3,3,3,3,2]
+  ];
+  if (bodyShape === 'blocky') {
+    bodyCells[0] = [2,2,3,3,3,3,2,2];
+    bodyCells[7] = [2,2,3,3,3,3,2,2];
+  } else if (bodyShape === 'lean') {
+    bodyCells[0][1] = 0; bodyCells[0][6] = 0;
+    bodyCells[7][1] = 0; bodyCells[7][6] = 0;
+  }
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      pix[y][x] = bodyCells[y] ? bodyCells[y][x] : 0;
+    }
+  }
+
+  // Eyes: row 2–3, cols 2 and 5. Big eyes = 2x2, sly = narrow
+  const eyeRow = 2;
+  const leftEyeCol = hasCunning ? 2 : 1;
+  const rightEyeCol = hasCunning ? 5 : 6;
+  if (bigEyes) {
+    pix[eyeRow][leftEyeCol] = 2; pix[eyeRow][leftEyeCol + 1] = 2;
+    pix[eyeRow + 1][leftEyeCol] = 2; pix[eyeRow + 1][leftEyeCol + 1] = 2;
+    pix[eyeRow][rightEyeCol] = 2; pix[eyeRow][rightEyeCol - 1] = 2;
+    pix[eyeRow + 1][rightEyeCol] = 2; pix[eyeRow + 1][rightEyeCol - 1] = 2;
+    if (hasCharisma) pix[eyeRow][leftEyeCol] = 0; // sparkle
+  } else {
+    pix[eyeRow][leftEyeCol] = 2;
+    pix[eyeRow][rightEyeCol] = 2;
+  }
+
+  // Smile for charisma (row 5, cols 2–5)
+  if (hasCharisma) {
+    pix[5][2] = 2; pix[5][3] = 2; pix[5][4] = 2; pix[5][5] = 2;
+  }
+
+  // Regeneration spots
+  if (hasRegen) {
+    pix[3][2] = pix[3][2] === 1 ? 2 : pix[3][2];
+    pix[4][5] = pix[4][5] === 1 ? 2 : pix[4][5];
+  }
+
+  // Glossy highlight for sliminess
+  if (hasSliminess) {
+    pix[1][2] = pix[1][2] === 1 ? 3 : pix[1][2];
+    pix[1][5] = pix[1][5] === 1 ? 3 : pix[1][5];
+  }
+
+  // Draw to canvas (scale up if outputSize > S)
+  const cvs = document.createElement('canvas');
+  cvs.width = outputSize;
+  cvs.height = outputSize;
+  const c = cvs.getContext('2d');
+  const scale = outputSize / S;
+  const [r, g, b] = baseColor;
+  const dark = hasCamouflage
+    ? [Math.floor(r * 0.5), Math.floor(g * 0.5), Math.floor(b * 0.5)]
+    : [Math.floor(r * 0.4), Math.floor(g * 0.4), Math.floor(b * 0.4)];
+  const highlight = hasSliminess
+    ? [Math.min(255, r + 60), Math.min(255, g + 60), Math.min(255, b + 60)]
+    : [Math.min(255, r + 40), Math.min(255, g + 40), Math.min(255, b + 40)];
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const p = pix[y][x];
+      if (p === 0) continue;
+      if (p === 1) c.fillStyle = `rgb(${r},${g},${b})`;
+      else if (p === 2) c.fillStyle = `rgb(${dark[0]},${dark[1]},${dark[2]})`;
+      else c.fillStyle = `rgb(${highlight[0]},${highlight[1]},${highlight[2]})`;
+      c.fillRect(x * scale, y * scale, Math.ceil(scale), Math.ceil(scale));
+    }
+  }
+  return cvs;
+}
+
+// ─── Game of Life step with attribute-modified rules ───
+function step() {
+  const allSpecies = allSlugs.map((s, i) => ({
+    id: i + 1,
+    rules: getSpeciesRules(s.attrs),
+    name: s.name,
+  }));
+
+  for (let y = 0; y < GRID_H; y++) {
+    for (let x = 0; x < GRID_W; x++) {
+      const current = grid[y][x];
+      const counts = countNeighbors(grid, x, y);
+      const total = totalNeighbors(counts);
+
+      if (current > 0) {
+        // Live cell — survival
+        const sp = allSpecies.find(s => s.id === current);
+        if (!sp) { nextGrid[y][x] = 0; continue; }
+        const r = sp.rules;
+
+        let survive = total >= r.surviveMin && total <= r.surviveMax;
+        if (r.surviveOnOne && total === 1) survive = true;
+        if (r.surviveOverpop && total >= 4) survive = true;
+        const escapeChance = r.deathEscapeChance + (r.camouflageBonus || 0);
+        if (!survive && Math.random() < escapeChance) survive = true;
+
+        nextGrid[y][x] = survive ? current : 0;
+      } else {
+        // Dead cell — birth
+        const candidates = [];
+        for (const sp of allSpecies) {
+          const r = sp.rules;
+          const same = sameSpeciesNeighbors(counts, sp.id);
+          let canBirth = false;
+          if (same === r.birthNeighbors) canBirth = true;
+          if (r.birthAlsoFour && same === 4) canBirth = true;
+          if (r.birthFlexible && (same === 2 || same === 4)) canBirth = true;
+          if (r.courageBirth && same === 2) canBirth = true;
+          if (r.mucousBirth && same >= 4) canBirth = true;
+          if (canBirth) candidates.push({ id: sp.id, score: r.competition });
+        }
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => b.score - a.score);
+          nextGrid[y][x] = candidates[0].id;
+        } else {
+          nextGrid[y][x] = 0;
+        }
+      }
+    }
+  }
+
+  // Sliminess spread: each live cell can spread to adjacent empty
+  for (const sp of allSpecies) {
+    const r = sp.rules;
+    if (r.spreadChance <= 0) continue;
+    for (let y = 0; y < GRID_H; y++) {
+      for (let x = 0; x < GRID_W; x++) {
+        if (grid[y][x] !== sp.id) continue;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = (x + dx + GRID_W) % GRID_W;
+            const ny = (y + dy + GRID_H) % GRID_H;
+            if (nextGrid[ny][nx] === 0 && Math.random() < r.spreadChance) {
+              nextGrid[ny][nx] = sp.id;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const tmp = grid;
+  grid = nextGrid;
+  nextGrid = tmp.map(row => [...row]);
+  generation++;
+
+  // Store snapshot for replay
+  simHistory.push(grid.map(row => [...row]));
+
+  // Track extinction
+  const alive = new Set();
+  for (let y = 0; y < GRID_H; y++) {
+    for (let x = 0; x < GRID_W; x++) {
+      if (grid[y][x] > 0) alive.add(grid[y][x]);
+    }
+  }
+  for (const sp of allSpecies) {
+    if (!alive.has(sp.id) && !speciesExtinct[sp.id]) {
+      speciesExtinct[sp.id] = true;
+      lastExtinctionYear[sp.id] = generation;
+    }
+  }
+}
+
+// ─── Render ───
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+function resizeCanvas() {
+  const w = GRID_W * CELL_SIZE;
+  const h = GRID_H * CELL_SIZE;
+  canvas.width = w;
+  canvas.height = h;
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+}
+
+// Convert grid coords to pixel coords (with subtle jitter for organic feel)
+function cellToPixel(gx, gy, jitter = 0) {
+  const px = gx * CELL_SIZE;
+  const py = gy * CELL_SIZE;
+  if (jitter > 0) {
+    const seed = (gx * 7 + gy * 13) % 100;
+    const jx = ((seed % 5) - 2) * jitter;
+    const jy = (((seed * 3) % 5) - 2) * jitter;
+    return { x: px + jx, y: py + jy };
+  }
+  return { x: px, y: py };
+}
+
+function render(displayGrid = grid, effects = true) {
+  const w = GRID_W * CELL_SIZE;
+  const h = GRID_H * CELL_SIZE;
+  const [emptyR, emptyG, emptyB] = COLORS[0];
+
+  // Battlefield background (dark arena)
+  const gradient = ctx.createRadialGradient(w/2, h/2, 0, w/2, h/2, Math.max(w,h)*0.8);
+  gradient.addColorStop(0, `rgb(${emptyR+5},${emptyG+8},${emptyB+5})`);
+  gradient.addColorStop(0.5, `rgb(${emptyR},${emptyG},${emptyB})`);
+  gradient.addColorStop(1, `rgb(${Math.max(0,emptyR-3)},${Math.max(0,emptyG-5)},${Math.max(0,emptyB-3)})`);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, w, h);
+
+  // Draw death effects first (behind everything)
+  if (effects && deathEffects.length > 0) {
+    for (const d of deathEffects) {
+      const { x, y } = cellToPixel(d.gx, d.gy);
+      const cx = x + CELL_SIZE/2;
+      const cy = y + CELL_SIZE/2;
+      const radius = (1 - d.progress) * CELL_SIZE * 1.2;
+      const alpha = 1 - d.progress;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = `rgba(255, 80, 80, 0.7)`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(255, 150, 150, 0.5)`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Draw birth/spawn effects (glow - slug appearing)
+  if (effects && birthEffects.length > 0) {
+    for (const b of birthEffects) {
+      const { x, y } = cellToPixel(b.gx, b.gy);
+      const [r, g, bl] = COLORS[b.speciesId] || COLORS[0];
+      const scale = 0.3 + b.progress * 0.7;  // grow from small to full
+      const alpha = 1 - b.progress * 0.5;     // fade slightly
+      const offset = (CELL_SIZE * (1 - scale)) / 2;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = `rgba(${r},${g},${bl},0.8)`;
+      ctx.fillRect(x + offset, y + offset, CELL_SIZE * scale, CELL_SIZE * scale);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Draw slugs with slight jitter
+  ctx.imageSmoothingEnabled = false;
+  for (let gy = 0; gy < GRID_H; gy++) {
+    for (let gx = 0; gx < GRID_W; gx++) {
+      const speciesId = displayGrid[gy][gx];
+      if (speciesId === 0) continue;
+      const { x, y } = cellToPixel(gx, gy, 1.5);
+      const sprite = speciesSprites[speciesId];
+      if (sprite) {
+        ctx.drawImage(sprite, 0, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, x, y, CELL_SIZE, CELL_SIZE);
+      } else {
+        const [r, g, b] = COLORS[speciesId] || COLORS[0];
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(x, y, CELL_SIZE, CELL_SIZE);
+      }
+    }
+  }
+
+  // Draw projectiles (slugs "shooting" at enemies)
+  if (effects && projectiles.length > 0) {
+    for (const p of projectiles) {
+      const [r, g, b] = COLORS[p.speciesId] || COLORS[0];
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.shadowColor = `rgb(${Math.min(255,r+80)},${Math.min(255,g+80)},${Math.min(255,b+80)})`;
+      ctx.shadowBlur = 4;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+  }
+}
+
+const SPECIES_COLORS = ['#ff6b9d', '#6b9dff', '#ffb86b', '#6bff9d'];
+
+function getStatsFromGrid(displayGrid) {
+  const allSpecies = allSlugs.map((s, i) => ({
+    id: i + 1,
+    name: s.name,
+    color: SPECIES_COLORS[i],
+  }));
+  const alive = new Set();
+  for (let y = 0; y < GRID_H; y++) {
+    for (let x = 0; x < GRID_W; x++) {
+      if (displayGrid[y][x] > 0) alive.add(displayGrid[y][x]);
+    }
+  }
+  return { allSpecies, counts: allSpecies.map(sp => {
+    let count = 0;
+    for (let y = 0; y < GRID_H; y++) for (let x = 0; x < GRID_W; x++) if (displayGrid[y][x] === sp.id) count++;
+    return { ...sp, count, extinct: count === 0 };
+  }) };
+}
+
+function updateSimUI(displayGrid, year) {
+  document.getElementById('yearCount').textContent = year;
+  const { counts } = getStatsFromGrid(displayGrid);
+  const statsEl = document.getElementById('simStats');
+  statsEl.innerHTML = counts.map(sp =>
+    `<span class="stat"><span class="stat-dot" style="background:${sp.color}"></span>${sp.name}: ${sp.extinct ? 'Extinct' : sp.count}</span>`
+  ).join('');
+}
+
+// Spawn projectiles from cells adjacent to enemies (visual only)
+function spawnProjectiles() {
+  const dirs = [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]];
+  for (let y = 0; y < GRID_H; y++) {
+    for (let x = 0; x < GRID_W; x++) {
+      const mySpecies = grid[y][x];
+      if (mySpecies === 0) continue;
+      for (const [dx, dy] of dirs) {
+        const nx = (x + dx + GRID_W) % GRID_W;
+        const ny = (y + dy + GRID_H) % GRID_H;
+        const neighbor = grid[ny][nx];
+        if (neighbor > 0 && neighbor !== mySpecies && Math.random() < 0.08) {
+          const { x: sx, y: sy } = cellToPixel(x, y);
+          const { x: tx, y: ty } = cellToPixel(nx, ny);
+          const cx = sx + CELL_SIZE/2;
+          const cy = sy + CELL_SIZE/2;
+          const tcxx = tx + CELL_SIZE/2;
+          const tcy = ty + CELL_SIZE/2;
+          const dist = Math.hypot(tcxx - cx, tcy - cy) || 1;
+          projectiles.push({
+            x: cx, y: cy,
+            dx: ((tcxx - cx) / dist) * 12,
+            dy: ((tcy - cy) / dist) * 12,
+            speciesId: mySpecies,
+            life: 1
+          });
+          break; // one projectile per cell per frame
+        }
+      }
+    }
+  }
+}
+
+function updateBattleEffects(dt) {
+  // Update projectiles
+  projectiles = projectiles.filter(p => {
+    p.x += p.dx;
+    p.y += p.dy;
+    p.life -= dt * 2;
+    return p.life > 0;
+  });
+
+  // Update death effects
+  deathEffects = deathEffects.filter(d => {
+    d.progress += dt * 3;
+    return d.progress < 1;
+  });
+
+  // Update birth effects
+  birthEffects = birthEffects.filter(b => {
+    b.progress += dt * 3;
+    return b.progress < 1;
+  });
+}
+
+// ─── Simulation loop ───
+function simLoop(timestamp = 0) {
+  if (!simRunning) return;
+
+  if (replayMode) {
+    const msPerStep = 1000 / simSpeed;
+    if (lastStepTime === 0) lastStepTime = timestamp;
+    const elapsed = timestamp - lastStepTime;
+    if (elapsed >= msPerStep) {
+      replayFrame = Math.min(replayFrame + Math.floor(elapsed / msPerStep), simHistory.length);
+      lastStepTime = timestamp;
+    }
+    const frameIdx = Math.min(replayFrame, simHistory.length - 1);
+    render(simHistory[frameIdx], false);
+    updateSimUI(simHistory[frameIdx], frameIdx);
+    if (replayFrame >= simHistory.length) {
+      simRunning = false;
+      if (animationId) cancelAnimationFrame(animationId);
+      document.getElementById('replayStatus').textContent = 'Replay complete';
+      return;
+    }
+  } else {
+    // Live simulation: time-throttled steps
+    const msPerStep = 1000 / simSpeed;
+    const elapsed = timestamp - lastStepTime;
+    if (elapsed >= msPerStep) {
+      const steps = Math.min(Math.floor(elapsed / msPerStep), 3);
+      for (let i = 0; i < steps; i++) {
+        prevGridForEffects = grid.map(row => [...row]);
+        step();
+        // Detect deaths and births
+        for (let y = 0; y < GRID_H; y++) {
+          for (let x = 0; x < GRID_W; x++) {
+            const was = prevGridForEffects[y][x];
+            const now = grid[y][x];
+            if (was > 0 && now === 0) deathEffects.push({ gx: x, gy: y, progress: 0 });
+            if (was === 0 && now > 0) birthEffects.push({ gx: x, gy: y, speciesId: now, progress: 0 });
+          }
+        }
+      }
+      lastStepTime = timestamp;
+    }
+    spawnProjectiles();
+    updateBattleEffects(0.016); // ~60fps
+    render(grid, true);
+    updateSimUI(grid, generation);
+
+    const aliveCount = [1, 2, 3, 4].filter(id => !speciesExtinct[id]).length;
+    if (aliveCount <= 1) {
+      simRunning = false;
+      if (animationId) cancelAnimationFrame(animationId);
+      showResults();
+      return;
+    }
+  }
+
+  animationId = requestAnimationFrame(simLoop);
+}
+
+// ─── UI: create attribute inputs (35 points total per player) ───
+function getSlugTotal(attrs) {
+  return currentAttributes.reduce((sum, a) => sum + (attrs[a.id] ?? 5), 0);
+}
+
+function updatePointsDisplay(slotIndex) {
+  const attrs = allSlugs[slotIndex]?.attrs ?? {};
+  const total = getSlugTotal(attrs);
+  const el = document.getElementById(`player${slotIndex + 1}-points`);
+  if (el) {
+    el.textContent = `${total} / ${POINTS_BUDGET}`;
+    el.classList.toggle('over-budget', total > POINTS_BUDGET);
+  }
+}
+
+function buildAttributeInputs(containerId, slotIndex) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.innerHTML = '';
+  const attrs = allSlugs[slotIndex]?.attrs ?? {};
+
+  for (const attr of currentAttributes) {
+    const val = attrs[attr.id] ?? 5;
+    const card = document.createElement('div');
+    card.className = 'attr-card';
+    card.innerHTML = `
+      <label>${attr.name}</label>
+      <div class="attr-desc">${attr.desc}</div>
+      <input type="range" min="1" max="10" value="${val}" data-attr="${attr.id}" data-slot="${slotIndex}">
+      <div class="attr-value">${val}</div>
+    `;
+    card.querySelector('input').addEventListener('input', (e) => {
+      const attrId = e.target.dataset.attr;
+      const slotIdx = +e.target.dataset.slot;
+      const slugAttrs = allSlugs[slotIdx].attrs;
+      const otherTotal = currentAttributes
+        .filter(a => a.id !== attrId)
+        .reduce((sum, a) => sum + (slugAttrs[a.id] ?? 5), 0);
+      const maxAllowed = Math.min(10, POINTS_BUDGET - otherTotal);
+      let v = Math.min(maxAllowed, Math.max(1, +e.target.value));
+      slugAttrs[attrId] = v;
+      e.target.value = v;
+      e.target.nextElementSibling.textContent = v;
+      updatePointsDisplay(slotIdx);
+    });
+    container.appendChild(card);
+  }
+  updatePointsDisplay(slotIndex);
+}
+
+// ─── Generate AI slug (also 35 points total) ───
+function createAISlug(index) {
+  const names = ['Rusty', 'Slither', 'Goo', 'Mucus', 'Squish', 'Dribble', 'Ooze', 'Glob'];
+  const attrs = {};
+  const ids = currentAttributes.map(a => a.id);
+  // Start with 1 each (7 points), then randomly add remaining 28
+  ids.forEach(id => { attrs[id] = 1; });
+  let remaining = POINTS_BUDGET - ids.length;
+  while (remaining > 0) {
+    const id = ids[Math.floor(Math.random() * ids.length)];
+    if (attrs[id] < 10) {
+      attrs[id]++;
+      remaining--;
+    }
+  }
+  return { name: names[index % names.length] + ' the AI', attrs };
+}
+
+// ─── Phase switching ───
+function showPhase(id) {
+  document.querySelectorAll('.phase').forEach(p => p.classList.remove('active'));
+  document.getElementById('phase-' + id).classList.add('active');
+}
+
+function showResults() {
+  const allSpecies = allSlugs.map((s, i) => ({ id: i + 1, name: s.name }));
+
+  // Winner = still alive, or last to go extinct (survived longest)
+  let winner = null;
+  const stillAlive = allSpecies.filter(sp => !speciesExtinct[sp.id]);
+  if (stillAlive.length > 0) {
+    winner = stillAlive[0].name;
+    if (stillAlive.length > 1) winner = stillAlive.map(s => s.name).join(' & ');
+  } else {
+    let maxYear = 0;
+    const lastExtinct = [];
+    for (const sp of allSpecies) {
+      const ext = lastExtinctionYear[sp.id] || 0;
+      if (ext > maxYear) {
+        maxYear = ext;
+        lastExtinct.length = 0;
+        lastExtinct.push(sp.name);
+      } else if (ext === maxYear && maxYear > 0) {
+        lastExtinct.push(sp.name);
+      }
+    }
+    winner = lastExtinct.length > 0 ? lastExtinct.join(' & ') : 'Nobody';
+  }
+  if (!winner) winner = 'Nobody';
+
+  document.getElementById('winnerName').textContent = winner;
+  document.getElementById('survivedYears').textContent = `Simulation ran ${generation} years`;
+  showPhase('results');
+}
+
+// ─── Event handlers ───
+document.getElementById('btn-start').addEventListener('click', () => {
+  initGame();
+  allSlugs = [];
+  for (let i = 0; i < TOTAL_SLUGS; i++) {
+    const attrs = {};
+    for (const a of currentAttributes) attrs[a.id] = 5;
+    allSlugs.push({
+      attrs,
+      name: `Player ${i + 1}`,
+      isHuman: i < numHumanPlayers,
+    });
+  }
+  for (let i = 0; i < numHumanPlayers; i++) {
+    buildAttributeInputs(`player${i + 1}-attrs`, i);
+    document.getElementById(`player-section-${i + 1}`).style.display = 'block';
+  }
+  for (let i = numHumanPlayers; i < TOTAL_SLUGS; i++) {
+    document.getElementById(`player-section-${i + 1}`).style.display = 'none';
+  }
+  showPhase('create');
+});
+
+document.getElementById('btn-simulate').addEventListener('click', () => {
+  // Show confirm phase with large slug previews
+  const container = document.getElementById('confirm-slug-previews');
+  container.innerHTML = '';
+  const PREVIEW_SIZE = 80;
+  for (let i = 0; i < numHumanPlayers; i++) {
+    const slug = allSlugs[i];
+    const baseColor = COLORS[i + 1];
+    const spriteCanvas = generateSlugPixelArt(slug.attrs, baseColor, PREVIEW_SIZE);
+    const card = document.createElement('div');
+    card.className = 'confirm-preview-card';
+    const colorVar = ['player1', 'player2', 'player3', 'player4'][i];
+    card.style.borderColor = `var(--${colorVar})`;
+    card.innerHTML = `<div class="preview-name" style="color: var(--${colorVar})">${slug.name}</div>`;
+    card.insertBefore(spriteCanvas, card.firstChild);
+    container.appendChild(card);
+  }
+  showPhase('confirm');
+});
+
+document.getElementById('btn-back-create').addEventListener('click', () => {
+  showPhase('create');
+});
+
+document.getElementById('btn-confirm-start').addEventListener('click', () => {
+  const numAI = TOTAL_SLUGS - numHumanPlayers;
+  for (let i = numHumanPlayers; i < TOTAL_SLUGS; i++) {
+    const ai = createAISlug(i - numHumanPlayers);
+    allSlugs[i] = { attrs: ai.attrs, name: ai.name, isHuman: false };
+  }
+
+  initGame();
+  for (let id = 1; id <= TOTAL_SLUGS; id++) {
+    placeColony(id);
+  }
+
+  speciesSprites = {};
+  for (let i = 0; i < TOTAL_SLUGS; i++) {
+    const baseColor = COLORS[i + 1];
+    const sprite = generateSlugPixelArt(allSlugs[i].attrs, baseColor, SLUG_SPRITE_SIZE);
+    speciesSprites[i + 1] = sprite;
+  }
+
+  simHistory = [grid.map(row => [...row])];
+  lastStepTime = 0;
+  replayMode = false;
+  document.getElementById('replayStatus').textContent = '';
+  projectiles = [];
+  deathEffects = [];
+  birthEffects = [];
+
+  resizeCanvas();
+  render();
+  simRunning = true;
+  showPhase('sim');
+  animationId = requestAnimationFrame(simLoop);
+});
+
+document.getElementById('speedSlider').addEventListener('input', (e) => {
+  const sliderVal = +e.target.value;
+  simSpeed = 0.25 + (sliderVal - 1) * 0.25;  // 0.25 to 5 gen/sec
+  document.getElementById('speedLabel').textContent = simSpeed.toFixed(2) + '/s';
+});
+
+document.getElementById('btn-play-again').addEventListener('click', () => {
+  initGame();
+  allSlugs = [];
+  for (let i = 0; i < TOTAL_SLUGS; i++) {
+    const attrs = {};
+    for (const a of currentAttributes) attrs[a.id] = 5;
+    allSlugs.push({
+      attrs,
+      name: `Player ${i + 1}`,
+      isHuman: i < numHumanPlayers,
+    });
+  }
+  for (let i = 0; i < numHumanPlayers; i++) {
+    buildAttributeInputs(`player${i + 1}-attrs`, i);
+    document.getElementById(`player-section-${i + 1}`).style.display = 'block';
+  }
+  for (let i = numHumanPlayers; i < TOTAL_SLUGS; i++) {
+    document.getElementById(`player-section-${i + 1}`).style.display = 'none';
+  }
+  showPhase('create');
+});
+
+document.getElementById('btn-back-intro').addEventListener('click', () => {
+  showPhase('intro');
+});
+
+document.getElementById('btn-replay').addEventListener('click', () => {
+  replayMode = true;
+  replayFrame = 0;
+  lastStepTime = 0;
+  simRunning = true;
+  projectiles = [];
+  deathEffects = [];
+  birthEffects = [];
+  document.getElementById('replayStatus').textContent = '';
+  showPhase('sim');
+  resizeCanvas();
+  render(simHistory[0], false);
+  updateSimUI(simHistory[0], 0);
+  animationId = requestAnimationFrame(simLoop);
+});
+
+// Player count selector
+const countDescs = {
+  1: '1 human + 3 AI',
+  2: '2 human + 2 AI',
+  3: '3 human + 1 AI',
+  4: '4 human (no AI)',
+};
+document.querySelectorAll('.btn-count').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.btn-count').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+    numHumanPlayers = +btn.dataset.count;
+    document.getElementById('player-count-desc').textContent = countDescs[numHumanPlayers];
+  });
+});
+document.querySelector('.btn-count[data-count="2"]')?.classList.add('selected');
+
+// Init speed label from slider
+document.getElementById('speedSlider').dispatchEvent(new Event('input'));
+
+// Resize on load
+window.addEventListener('resize', () => {
+  if (document.getElementById('phase-sim').classList.contains('active')) {
+    resizeCanvas();
+    if (replayMode) {
+      const frameIdx = Math.min(replayFrame, simHistory.length - 1);
+      render(simHistory[frameIdx] || grid, false);
+    } else {
+      render(grid, true);
+    }
+  }
+});
