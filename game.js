@@ -414,8 +414,17 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
     pix[4][11] = pix[4][11] === 1 ? 3 : pix[4][11];
   }
 
+  // ─── Color definitions (needed for weapon and draw) ───
+  const [r, g, b] = baseColor;
+  const dark = hasCamouflage
+    ? [Math.floor(r * 0.5), Math.floor(g * 0.5), Math.floor(b * 0.5)]
+    : [Math.floor(r * 0.4), Math.floor(g * 0.4), Math.floor(b * 0.4)];
+  const highlight = hasSliminess
+    ? [Math.min(255, r + 60), Math.min(255, g + 60), Math.min(255, b + 60)]
+    : [Math.min(255, r + 40), Math.min(255, g + 40), Math.min(255, b + 40)];
+  const weaponColor = [Math.floor(r * 0.6), Math.floor(g * 0.6), Math.floor(b * 0.6)];
+
   // ─── Pixel weapons (held in right arm, drawn last) ───
-  const weaponColor = [Math.floor(r*0.6), Math.floor(g*0.6), Math.floor(b*0.6)];
   if (weapon) {
     const wx = 12; const wy = armRow;
     if (weapon === 'sword') {
@@ -468,13 +477,6 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   cvs.height = outputSize;
   const c = cvs.getContext('2d');
   const scale = outputSize / S;
-  const [r, g, b] = baseColor;
-  const dark = hasCamouflage
-    ? [Math.floor(r * 0.5), Math.floor(g * 0.5), Math.floor(b * 0.5)]
-    : [Math.floor(r * 0.4), Math.floor(g * 0.4), Math.floor(b * 0.4)];
-  const highlight = hasSliminess
-    ? [Math.min(255, r + 60), Math.min(255, g + 60), Math.min(255, b + 60)]
-    : [Math.min(255, r + 40), Math.min(255, g + 40), Math.min(255, b + 40)];
   const armColor = dark;
 
   for (let y = 0; y < S; y++) {
