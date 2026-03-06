@@ -32,8 +32,9 @@ const ATTRIBUTE_POOL = [
 const GRID_W = 80;
 const GRID_H = 60;
 const CELL_SIZE = 20;
-const SLUG_SPRITE_SIZE = 18;
-const INITIAL_PATCH_SIZE = 4;
+const SLUG_SPRITE_SIZE = 48;  // Scaled up for anthropomorphic units
+const SLUG_BASE_GRID = 16;    // Larger base for arms, antenna, body detail
+const INITIAL_PATCH_SIZE = 3;  // Smaller starting groups = distinct warbands
 const TOTAL_SLUGS = 4;
 const TRAITS_PER_SLUG = 7;
 const POINTS_BUDGET = 35;
@@ -165,14 +166,14 @@ function sameSpeciesNeighbors(counts, speciesId) {
   return counts[speciesId] || 0;
 }
 
-// ─── Generate pixel-art slug sprite from attributes ───
-// baseSize: internal pixel grid (8); outputSize: canvas size (8 for game, 64 for preview)
+// ─── Generate anthropomorphic pixel-art slug sprite ───
+// 16x16 base: clear body, head, little arms, antenna. Traits affect shape.
+// outputSize: canvas size (48 for game, 80+ for preview)
 function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   const v = (id) => attrs[id] ?? 5;
-  const S = 8;  // base grid size
-  const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight
+  const S = SLUG_BASE_GRID;
+  const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight, 4=arm
 
-  // Pick dominant attributes for visual traits
   const topAttrs = Object.entries(attrs || {})
     .filter(([, val]) => val > 0)
     .sort((a, b) => (b[1] || 0) - (a[1] || 0))
@@ -188,62 +189,75 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   const hasRegen = topAttrs.includes('regeneration') || v('regeneration') >= 6;
   const hasCamouflage = topAttrs.includes('camouflage') || v('camouflage') >= 6;
   const bigEyes = v('intelligence') >= 6 || v('curiosity') >= 6;
-  const boldLook = v('courage') >= 7 || v('determination') >= 7;
 
-  // Body shape: toughness=blocky, speed=lean, resilience=thick
-  const bodyShape = hasToughness ? 'blocky' : hasSpeed ? 'lean' : hasResilience ? 'thick' : 'round';
-  const bodyCells = [
-    [2,3,3,3,3,3,3,2], [3,1,1,1,1,1,1,3], [3,1,1,1,1,1,1,3],
-    [3,1,1,1,1,1,1,3], [3,1,1,1,1,1,1,3], [3,1,1,1,1,1,1,3],
-    [3,1,1,1,1,1,1,3], [2,3,3,3,3,3,3,2]
+  // ─── Anthropomorphic body: head (top), clear torso, base ───
+  // Head: rows 0-4, centered. Antenna on top.
+  // Torso: rows 5-10, wider. Arms on sides (rows 6-9).
+  // Base/slug tail: rows 11-15, tapers down.
+  const body = [
+    [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],  // 0: antenna above
+    [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+    [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+    [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+    [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+    [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+    [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+    [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+    [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+    [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+    [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
   ];
-  if (bodyShape === 'blocky') {
-    bodyCells[0] = [2,2,3,3,3,3,2,2];
-    bodyCells[7] = [2,2,3,3,3,3,2,2];
-  } else if (bodyShape === 'lean') {
-    bodyCells[0][1] = 0; bodyCells[0][6] = 0;
-    bodyCells[7][1] = 0; bodyCells[7][6] = 0;
-  }
-
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
-      pix[y][x] = bodyCells[y] ? bodyCells[y][x] : 0;
+      if (body[y] && body[y][x]) pix[y][x] = 1;
     }
   }
 
-  // Eyes: row 2–3, cols 2 and 5. Big eyes = 2x2, sly = narrow
-  const eyeRow = 2;
-  const leftEyeCol = hasCunning ? 2 : 1;
-  const rightEyeCol = hasCunning ? 5 : 6;
+  // Antenna: two stalks on top of head (rows 0-1, cols 5 and 10)
+  pix[0][5] = 2; pix[0][10] = 2;
+  pix[1][5] = 1; pix[1][10] = 1;
+  // Antenna tips (slight bulge)
+  pix[0][4] = 2; pix[0][11] = 2;
+
+  // Little arms: left arm cols 0-1, right arm cols 14-15, rows 6-9
+  pix[6][0] = 4; pix[6][1] = 4; pix[7][0] = 4; pix[8][0] = 4;
+  pix[6][14] = 4; pix[6][15] = 4; pix[7][15] = 4; pix[8][15] = 4;
+
+  // Eyes: rows 2-3, cols 4-5 and 10-11
+  const eyeVal = 2;
   if (bigEyes) {
-    pix[eyeRow][leftEyeCol] = 2; pix[eyeRow][leftEyeCol + 1] = 2;
-    pix[eyeRow + 1][leftEyeCol] = 2; pix[eyeRow + 1][leftEyeCol + 1] = 2;
-    pix[eyeRow][rightEyeCol] = 2; pix[eyeRow][rightEyeCol - 1] = 2;
-    pix[eyeRow + 1][rightEyeCol] = 2; pix[eyeRow + 1][rightEyeCol - 1] = 2;
-    if (hasCharisma) pix[eyeRow][leftEyeCol] = 0; // sparkle
+    pix[2][4] = eyeVal; pix[2][5] = eyeVal; pix[2][10] = eyeVal; pix[2][11] = eyeVal;
+    pix[3][4] = eyeVal; pix[3][5] = eyeVal; pix[3][10] = eyeVal; pix[3][11] = eyeVal;
+    if (hasCharisma) pix[2][4] = 0; // sparkle
   } else {
-    pix[eyeRow][leftEyeCol] = 2;
-    pix[eyeRow][rightEyeCol] = 2;
+    pix[2][4] = eyeVal; pix[2][5] = eyeVal; pix[2][10] = eyeVal; pix[2][11] = eyeVal;
   }
 
-  // Smile for charisma (row 5, cols 2–5)
+  // Smile (row 5, cols 5-10)
   if (hasCharisma) {
-    pix[5][2] = 2; pix[5][3] = 2; pix[5][4] = 2; pix[5][5] = 2;
+    pix[5][5] = 2; pix[5][6] = 2; pix[5][7] = 2; pix[5][8] = 2; pix[5][9] = 2; pix[5][10] = 2;
   }
 
-  // Regeneration spots
-  if (hasRegen) {
-    pix[3][2] = pix[3][2] === 1 ? 2 : pix[3][2];
-    pix[4][5] = pix[4][5] === 1 ? 2 : pix[4][5];
+  // Regeneration / tough spots
+  if (hasRegen || hasToughness) {
+    pix[7][3] = pix[7][3] === 1 ? 2 : pix[7][3];
+    pix[7][12] = pix[7][12] === 1 ? 2 : pix[7][12];
   }
 
-  // Glossy highlight for sliminess
+  // Sliminess highlights
   if (hasSliminess) {
-    pix[1][2] = pix[1][2] === 1 ? 3 : pix[1][2];
-    pix[1][5] = pix[1][5] === 1 ? 3 : pix[1][5];
+    pix[2][6] = pix[2][6] === 1 ? 3 : pix[2][6];
+    pix[2][9] = pix[2][9] === 1 ? 3 : pix[2][9];
+    pix[4][3] = pix[4][3] === 1 ? 3 : pix[4][3];
+    pix[4][12] = pix[4][12] === 1 ? 3 : pix[4][12];
   }
 
-  // Draw to canvas (scale up if outputSize > S)
+  // Draw to canvas
   const cvs = document.createElement('canvas');
   cvs.width = outputSize;
   cvs.height = outputSize;
@@ -256,13 +270,14 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   const highlight = hasSliminess
     ? [Math.min(255, r + 60), Math.min(255, g + 60), Math.min(255, b + 60)]
     : [Math.min(255, r + 40), Math.min(255, g + 40), Math.min(255, b + 40)];
+  const armColor = dark;
 
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       const p = pix[y][x];
       if (p === 0) continue;
       if (p === 1) c.fillStyle = `rgb(${r},${g},${b})`;
-      else if (p === 2) c.fillStyle = `rgb(${dark[0]},${dark[1]},${dark[2]})`;
+      else if (p === 2 || p === 4) c.fillStyle = `rgb(${armColor[0]},${armColor[1]},${armColor[2]})`;
       else c.fillStyle = `rgb(${highlight[0]},${highlight[1]},${highlight[2]})`;
       c.fillRect(x * scale, y * scale, Math.ceil(scale), Math.ceil(scale));
     }
@@ -378,7 +393,7 @@ function resizeCanvas() {
   canvas.style.height = h + 'px';
 }
 
-// Convert grid coords to pixel coords (with subtle jitter for organic feel)
+// Convert grid coords to pixel coords
 function cellToPixel(gx, gy, jitter = 0) {
   const px = gx * CELL_SIZE;
   const py = gy * CELL_SIZE;
@@ -391,12 +406,72 @@ function cellToPixel(gx, gy, jitter = 0) {
   return { x: px, y: py };
 }
 
+// ─── Cluster cells into warbands (connected components, 8-adjacent) ───
+// Returns [{ speciesId, cells: [{x,y}], cx, cy, count }]
+function findWarbands(displayGrid) {
+  const visited = Array(GRID_H).fill(null).map(() => Array(GRID_W).fill(false));
+  const dirs = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+  const warbands = [];
+
+  function flood(speciesId, startX, startY) {
+    const cells = [];
+    const stack = [[startX, startY]];
+    visited[startY][startX] = true;
+    let sumX = 0, sumY = 0;
+
+    while (stack.length > 0) {
+      const [x, y] = stack.pop();
+      cells.push({ x, y });
+      sumX += x;
+      sumY += y;
+
+      for (const [dx, dy] of dirs) {
+        const nx = (x + dx + GRID_W) % GRID_W;
+        const ny = (y + dy + GRID_H) % GRID_H;
+        if (!visited[ny][nx] && displayGrid[ny][nx] === speciesId) {
+          visited[ny][nx] = true;
+          stack.push([nx, ny]);
+        }
+      }
+    }
+    const n = cells.length;
+    return { speciesId, cells, cx: sumX / n, cy: sumY / n, count: n };
+  }
+
+  for (let gy = 0; gy < GRID_H; gy++) {
+    for (let gx = 0; gx < GRID_W; gx++) {
+      const speciesId = displayGrid[gy][gx];
+      if (speciesId === 0 || visited[gy][gx]) continue;
+      warbands.push(flood(speciesId, gx, gy));
+    }
+  }
+  return warbands;
+}
+
+// Check if warband is adjacent to enemy (for combat animation)
+function warbandInCombat(wb, displayGrid) {
+  const dirs = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+  for (const { x, y } of wb.cells) {
+    for (const [dx, dy] of dirs) {
+      const nx = (x + dx + GRID_W) % GRID_W;
+      const ny = (y + dy + GRID_H) % GRID_H;
+      const neighbor = displayGrid[ny][nx];
+      if (neighbor > 0 && neighbor !== wb.speciesId) return true;
+    }
+  }
+  return false;
+}
+
+// Animation time for idle bob and combat
+let animTime = 0;
+
 function render(displayGrid = grid, effects = true) {
   const w = GRID_W * CELL_SIZE;
   const h = GRID_H * CELL_SIZE;
   const [emptyR, emptyG, emptyB] = COLORS[0];
+  animTime += 0.06;
 
-  // Battlefield background (dark arena)
+  // Battlefield background (war arena)
   const gradient = ctx.createRadialGradient(w/2, h/2, 0, w/2, h/2, Math.max(w,h)*0.8);
   gradient.addColorStop(0, `rgb(${emptyR+5},${emptyG+8},${emptyB+5})`);
   gradient.addColorStop(0.5, `rgb(${emptyR},${emptyG},${emptyB})`);
@@ -404,69 +479,93 @@ function render(displayGrid = grid, effects = true) {
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, w, h);
 
-  // Draw death effects first (behind everything)
+  // Draw death effects (warband dissolves)
   if (effects && deathEffects.length > 0) {
     for (const d of deathEffects) {
       const { x, y } = cellToPixel(d.gx, d.gy);
       const cx = x + CELL_SIZE/2;
       const cy = y + CELL_SIZE/2;
-      const radius = (1 - d.progress) * CELL_SIZE * 1.2;
+      const radius = (1 - d.progress) * CELL_SIZE * 2;
       const alpha = 1 - d.progress;
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = `rgba(255, 80, 80, 0.7)`;
+      ctx.fillStyle = `rgba(255, 80, 80, 0.6)`;
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = `rgba(255, 150, 150, 0.5)`;
+      ctx.fillStyle = `rgba(255, 150, 150, 0.4)`;
       ctx.beginPath();
-      ctx.arc(cx, cy, radius * 0.6, 0, Math.PI * 2);
+      ctx.arc(cx, cy, radius * 0.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1;
     }
   }
 
-  // Draw birth/spawn effects (glow - slug appearing)
+  // Draw birth effects (warband emerges)
   if (effects && birthEffects.length > 0) {
     for (const b of birthEffects) {
       const { x, y } = cellToPixel(b.gx, b.gy);
       const [r, g, bl] = COLORS[b.speciesId] || COLORS[0];
-      const scale = 0.3 + b.progress * 0.7;  // grow from small to full
-      const alpha = 1 - b.progress * 0.5;     // fade slightly
-      const offset = (CELL_SIZE * (1 - scale)) / 2;
+      const scale = 0.2 + b.progress * 0.8;
+      const alpha = 0.6 + (1 - b.progress) * 0.4;
+      const size = SLUG_SPRITE_SIZE * 0.8 * scale;
+      const offset = (CELL_SIZE - size) / 2;
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = `rgba(${r},${g},${bl},0.8)`;
-      ctx.fillRect(x + offset, y + offset, CELL_SIZE * scale, CELL_SIZE * scale);
+      const sprite = speciesSprites[b.speciesId];
+      if (sprite) {
+        ctx.drawImage(sprite, 0, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, x + offset, y + offset, size, size);
+      } else {
+        ctx.fillStyle = `rgba(${r},${g},${bl},0.9)`;
+        ctx.fillRect(x + offset, y + offset, size, size);
+      }
       ctx.globalAlpha = 1;
     }
   }
 
-  // Draw slugs with slight jitter
+  // ─── Draw slug warbands (one anthropomorphic slug per cluster) ───
+  const warbands = findWarbands(displayGrid);
   ctx.imageSmoothingEnabled = false;
-  for (let gy = 0; gy < GRID_H; gy++) {
-    for (let gx = 0; gx < GRID_W; gx++) {
-      const speciesId = displayGrid[gy][gx];
-      if (speciesId === 0) continue;
-      const { x, y } = cellToPixel(gx, gy, 1.5);
-      const sprite = speciesSprites[speciesId];
-      if (sprite) {
-        ctx.drawImage(sprite, 0, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, x, y, CELL_SIZE, CELL_SIZE);
-      } else {
-        const [r, g, b] = COLORS[speciesId] || COLORS[0];
-        ctx.fillStyle = `rgb(${r},${g},${b})`;
-        ctx.fillRect(x, y, CELL_SIZE, CELL_SIZE);
-      }
+
+  const minUnitSize = 24;
+  const maxUnitSize = 56;
+  const sizeScale = (count) => Math.min(maxUnitSize, minUnitSize + Math.sqrt(count) * 6);
+
+  for (const wb of warbands) {
+    const sprite = speciesSprites[wb.speciesId];
+    const size = sizeScale(wb.count);
+    const px = wb.cx * CELL_SIZE - size / 2;
+    const py = wb.cy * CELL_SIZE - size / 2;
+
+    // Idle bob: subtle vertical float
+    const bob = Math.sin(animTime + wb.cx * 0.5 + wb.cy * 0.3) * 2;
+    // Combat: slight scale up + horizontal squash (battle stance)
+    const inCombat = effects && warbandInCombat(wb, displayGrid);
+    const combatScale = inCombat ? 1.08 : 1;
+    const combatSquash = inCombat ? 0.92 : 1;
+
+    ctx.save();
+    ctx.translate(px + size / 2, py + size / 2 + bob);
+    ctx.scale(combatScale * combatSquash, combatScale / combatSquash);
+    ctx.translate(-(px + size / 2), -(py + size / 2 + bob));
+
+    if (sprite) {
+      ctx.drawImage(sprite, 0, 0, SLUG_SPRITE_SIZE, SLUG_SPRITE_SIZE, px, py + bob, size, size);
+    } else {
+      const [r, g, b] = COLORS[wb.speciesId] || COLORS[0];
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(px, py + bob, size, size);
     }
+    ctx.restore();
   }
 
-  // Draw projectiles (slugs "shooting" at enemies)
+  // Projectiles (slugs at war - projectiles between warbands)
   if (effects && projectiles.length > 0) {
     for (const p of projectiles) {
       const [r, g, b] = COLORS[p.speciesId] || COLORS[0];
       ctx.fillStyle = `rgb(${r},${g},${b})`;
       ctx.shadowColor = `rgb(${Math.min(255,r+80)},${Math.min(255,g+80)},${Math.min(255,b+80)})`;
-      ctx.shadowBlur = 4;
+      ctx.shadowBlur = 6;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
       ctx.fill();
       ctx.shadowBlur = 0;
     }
@@ -514,7 +613,7 @@ function spawnProjectiles() {
         const nx = (x + dx + GRID_W) % GRID_W;
         const ny = (y + dy + GRID_H) % GRID_H;
         const neighbor = grid[ny][nx];
-        if (neighbor > 0 && neighbor !== mySpecies && Math.random() < 0.08) {
+        if (neighbor > 0 && neighbor !== mySpecies && Math.random() < 0.04) {
           const { x: sx, y: sy } = cellToPixel(x, y);
           const { x: tx, y: ty } = cellToPixel(nx, ny);
           const cx = sx + CELL_SIZE/2;
@@ -749,7 +848,7 @@ document.getElementById('btn-simulate').addEventListener('click', () => {
   // Show confirm phase with large slug previews
   const container = document.getElementById('confirm-slug-previews');
   container.innerHTML = '';
-  const PREVIEW_SIZE = 80;
+  const PREVIEW_SIZE = 96;
   for (let i = 0; i < numHumanPlayers; i++) {
     const slug = allSlugs[i];
     const baseColor = COLORS[i + 1];

@@ -1,0 +1,6 @@
+{
+  "name": "snake-slug",
+  "version": "1.1.0",
+  "description": "Slug of Life — Survival of the Slimiest. A 1–4 player web game combining Conway's Game of Life with custom slug creation.",
+  "private": true
+}
