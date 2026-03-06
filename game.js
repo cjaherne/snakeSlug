@@ -166,18 +166,58 @@ function sameSpeciesNeighbors(counts, speciesId) {
   return counts[speciesId] || 0;
 }
 
+// ─── Pick weapon type from top traits (returns weapon id or null) ───
+const WEAPON_TRAITS = [
+  { id: 'sword', attrs: ['toughness', 'courage'], priority: 1 },
+  { id: 'club', attrs: ['toughness', 'determination'], priority: 2 },
+  { id: 'dagger', attrs: ['cunning', 'speed'], priority: 1 },
+  { id: 'spear', attrs: ['courage', 'speed'], priority: 2 },
+  { id: 'scepter', attrs: ['charisma'], priority: 1 },
+  { id: 'staff', attrs: ['intelligence', 'resourcefulness'], priority: 1 },
+  { id: 'goo', attrs: ['sliminess', 'mucous'], priority: 1 },
+  { id: 'mace', attrs: ['determination', 'toughness'], priority: 2 },
+  { id: 'shield', attrs: ['resilience', 'adaptability'], priority: 1 },
+  { id: 'branch', attrs: ['resourcefulness', 'curiosity'], priority: 2 },
+  { id: 'lantern', attrs: ['curiosity'], priority: 1 },
+  { id: 'vine', attrs: ['regeneration', 'empathy'], priority: 2 },
+];
+
+function pickWeapon(attrs) {
+  const v = (id) => attrs[id] ?? 0;
+  let best = { weapon: null, score: 0 };
+  for (const w of WEAPON_TRAITS) {
+    let score = 0;
+    for (const a of w.attrs) score += v(a) * (2 - w.priority * 0.3);
+    if (score > best.score && score >= 6) best = { weapon: w.id, score };
+  }
+  return best.weapon;
+}
+
+// ─── Pick body shape from dominant trait ───
+function pickBodyShape(attrs) {
+  const v = (id) => attrs[id] ?? 0;
+  const shapes = [
+    { id: 'blocky', score: v('toughness') + v('determination') },
+    { id: 'lean', score: v('speed') + v('cunning') * 0.8 },
+    { id: 'thick', score: v('resilience') + v('adaptability') },
+    { id: 'round', score: v('sliminess') + v('empathy') * 0.8 },
+    { id: 'upright', score: v('courage') + v('charisma') },
+    { id: 'compact', score: v('resourcefulness') + v('curiosity') * 0.8 },
+  ];
+  return shapes.reduce((a, b) => a.score >= b.score ? a : b).id;
+}
+
 // ─── Generate anthropomorphic pixel-art slug sprite ───
-// 16x16 base: clear body, head, little arms, antenna. Traits affect shape.
-// outputSize: canvas size (48 for game, 80+ for preview)
+// Highly variable: body shape, antenna, arms, eyes, expression, and pixel weapons.
 function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   const v = (id) => attrs[id] ?? 5;
   const S = SLUG_BASE_GRID;
-  const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight, 4=arm
+  const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight, 4=arm, 5=weapon
 
   const topAttrs = Object.entries(attrs || {})
     .filter(([, val]) => val > 0)
     .sort((a, b) => (b[1] || 0) - (a[1] || 0))
-    .slice(0, 3)
+    .slice(0, 4)
     .map(([id]) => id);
 
   const hasCharisma = topAttrs.includes('charisma') || v('charisma') >= 7;
@@ -189,72 +229,237 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
   const hasRegen = topAttrs.includes('regeneration') || v('regeneration') >= 6;
   const hasCamouflage = topAttrs.includes('camouflage') || v('camouflage') >= 6;
   const bigEyes = v('intelligence') >= 6 || v('curiosity') >= 6;
+  const determined = v('determination') >= 7 || v('courage') >= 7;
 
-  // ─── Anthropomorphic body: head (top), clear torso, base ───
-  // Head: rows 0-4, centered. Antenna on top.
-  // Torso: rows 5-10, wider. Arms on sides (rows 6-9).
-  // Base/slug tail: rows 11-15, tapers down.
-  const body = [
-    [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],  // 0: antenna above
-    [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
-    [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
-    [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
-    [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
-    [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
-    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
-    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
-    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
-    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
-    [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
-    [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
-    [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
-    [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
-    [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
-    [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
-  ];
+  const bodyShape = pickBodyShape(attrs);
+  const weapon = pickWeapon(attrs);
+
+  // ─── Variable body templates by shape ───
+  const bodyTemplates = {
+    blocky: [  // broad, square shoulders, thick
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+    ],
+    lean: [  // narrow, streamlined
+      [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
+      [0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0],
+    ],
+    thick: [  // sturdy, wide torso
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
+    ],
+    round: [  // blobby, soft
+      [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
+    ],
+    upright: [  // tall, proud
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
+    ],
+    compact: [  // squat, efficient
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+      [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],
+      [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0],
+      [0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0],
+      [0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0],
+      [0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0],
+      [0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0],
+    ],
+  };
+  const body = bodyTemplates[bodyShape] || bodyTemplates.upright;
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       if (body[y] && body[y][x]) pix[y][x] = 1;
     }
   }
 
-  // Antenna: two stalks on top of head (rows 0-1, cols 5 and 10)
-  pix[0][5] = 2; pix[0][10] = 2;
-  pix[1][5] = 1; pix[1][10] = 1;
-  // Antenna tips (slight bulge)
-  pix[0][4] = 2; pix[0][11] = 2;
-
-  // Little arms: left arm cols 0-1, right arm cols 14-15, rows 6-9
-  pix[6][0] = 4; pix[6][1] = 4; pix[7][0] = 4; pix[8][0] = 4;
-  pix[6][14] = 4; pix[6][15] = 4; pix[7][15] = 4; pix[8][15] = 4;
-
-  // Eyes: rows 2-3, cols 4-5 and 10-11
-  const eyeVal = 2;
-  if (bigEyes) {
-    pix[2][4] = eyeVal; pix[2][5] = eyeVal; pix[2][10] = eyeVal; pix[2][11] = eyeVal;
-    pix[3][4] = eyeVal; pix[3][5] = eyeVal; pix[3][10] = eyeVal; pix[3][11] = eyeVal;
-    if (hasCharisma) pix[2][4] = 0; // sparkle
+  // ─── Variable antenna: length and style ───
+  const longAntenna = v('curiosity') >= 7 || v('intelligence') >= 7;
+  const singleAntenna = hasCunning;
+  if (singleAntenna) {
+    pix[0][7] = 2; pix[0][8] = 2; pix[1][7] = 1; pix[1][8] = 1;
+    if (longAntenna) { pix[0][6] = 2; pix[0][9] = 2; pix[0][5] = 2; pix[0][10] = 2; }
   } else {
-    pix[2][4] = eyeVal; pix[2][5] = eyeVal; pix[2][10] = eyeVal; pix[2][11] = eyeVal;
+    const l = Math.floor(S/2) - 1, r = Math.floor(S/2) + 2;
+    pix[0][l] = 2; pix[0][r] = 2; pix[1][l] = 1; pix[1][r] = 1;
+    pix[0][l-1] = 2; pix[0][r+1] = 2;
+    if (longAntenna) { pix[0][l-2] = 2; pix[0][r+2] = 2; }
   }
 
-  // Smile (row 5, cols 5-10)
+  // ─── Arms: position varies (raised for combat traits) ───
+  const armsRaised = determined || weapon;
+  const armRow = armsRaised ? 5 : 7;
+  pix[armRow][0] = 4; pix[armRow][1] = 4; pix[armRow+1][0] = 4;
+  pix[armRow][14] = 4; pix[armRow][15] = 4; pix[armRow+1][15] = 4;
+  if (bodyShape === 'blocky' || bodyShape === 'thick') {
+    pix[armRow+2][0] = 4; pix[armRow+2][15] = 4;
+  }
+
+  // ─── Eyes: size and style ───
+  const eyeColL = hasCunning ? 4 : 3;
+  const eyeColR = hasCunning ? 11 : 12;
+  const eyeVal = 2;
+  if (bigEyes) {
+    for (let dy = 0; dy <= 1; dy++)
+      for (let dx = 0; dx <= 1; dx++) {
+        pix[2+dy][eyeColL+dx] = eyeVal; pix[2+dy][eyeColR+dx] = eyeVal;
+      }
+    if (hasCharisma) pix[2][eyeColL] = 0;
+  } else {
+    pix[2][eyeColL] = eyeVal; pix[2][eyeColL+1] = eyeVal;
+    pix[2][eyeColR] = eyeVal; pix[2][eyeColR+1] = eyeVal;
+  }
+
+  // ─── Expression ───
+  const mouthRow = bodyShape === 'compact' ? 5 : 6;
   if (hasCharisma) {
-    pix[5][5] = 2; pix[5][6] = 2; pix[5][7] = 2; pix[5][8] = 2; pix[5][9] = 2; pix[5][10] = 2;
+    pix[mouthRow][5] = 2; pix[mouthRow][6] = 2; pix[mouthRow][7] = 2;
+    pix[mouthRow][8] = 2; pix[mouthRow][9] = 2; pix[mouthRow][10] = 2;
+  } else if (determined || hasToughness) {
+    pix[mouthRow][6] = 2; pix[mouthRow][7] = 2; pix[mouthRow][8] = 2; pix[mouthRow][9] = 2;  // line
+  } else if (hasCunning) {
+    pix[mouthRow][7] = 2; pix[mouthRow][8] = 2;  // small smirk
   }
 
   // Regeneration / tough spots
   if (hasRegen || hasToughness) {
-    pix[7][3] = pix[7][3] === 1 ? 2 : pix[7][3];
-    pix[7][12] = pix[7][12] === 1 ? 2 : pix[7][12];
+    pix[7][2] = pix[7][2] === 1 ? 2 : pix[7][2];
+    pix[7][13] = pix[7][13] === 1 ? 2 : pix[7][13];
   }
 
   // Sliminess highlights
   if (hasSliminess) {
     pix[2][6] = pix[2][6] === 1 ? 3 : pix[2][6];
     pix[2][9] = pix[2][9] === 1 ? 3 : pix[2][9];
-    pix[4][3] = pix[4][3] === 1 ? 3 : pix[4][3];
-    pix[4][12] = pix[4][12] === 1 ? 3 : pix[4][12];
+    pix[4][4] = pix[4][4] === 1 ? 3 : pix[4][4];
+    pix[4][11] = pix[4][11] === 1 ? 3 : pix[4][11];
+  }
+
+  // ─── Pixel weapons (held in right arm, drawn last) ───
+  const weaponColor = [Math.floor(r*0.6), Math.floor(g*0.6), Math.floor(b*0.6)];
+  if (weapon) {
+    const wx = 12; const wy = armRow;
+    if (weapon === 'sword') {
+      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
+      pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5;
+      pix[wy-1][wx+1] = 5;  // crossguard
+    } else if (weapon === 'club') {
+      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5;
+      pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5; pix[wy+4][wx+1] = 5;
+    } else if (weapon === 'dagger') {
+      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
+    } else if (weapon === 'spear') {
+      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
+      pix[wy+3][wx+1] = 5; pix[wy+4][wx+1] = 5; pix[wy+5][wx+1] = 5;
+    } else if (weapon === 'scepter') {
+      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
+      pix[wy+3][wx] = 5; pix[wy+3][wx+1] = 5; pix[wy+3][wx+2] = 5;  // orb
+    } else if (weapon === 'staff') {
+      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
+      pix[wy+3][wx+1] = 5; pix[wy+4][wx+1] = 5;
+      pix[wy+2][wx] = 5; pix[wy+2][wx+2] = 5;  // node
+    } else if (weapon === 'goo') {
+      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
+      pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5;
+      pix[wy+2][wx+1] = 5;  // blob
+    } else if (weapon === 'mace') {
+      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
+      pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5;
+    } else if (weapon === 'shield') {
+      const sx = 1;  // shield on left arm
+      pix[armRow][sx] = 5; pix[armRow][sx+1] = 5;
+      pix[armRow+1][sx] = 5; pix[armRow+1][sx+1] = 5; pix[armRow+1][sx+2] = 5;
+      pix[armRow+2][sx+1] = 5; pix[armRow+2][sx+2] = 5;
+    } else if (weapon === 'branch') {
+      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5;
+      pix[wy+2][wx+1] = 5; pix[wy+3][wx+2] = 5;
+    } else if (weapon === 'lantern') {
+      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
+      pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 3; pix[wy+1][wx+2] = 5;  // glow center
+      pix[wy+2][wx+1] = 5;
+    } else if (weapon === 'vine') {
+      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5;
+      pix[wy+2][wx+2] = 5; pix[wy+3][wx+1] = 5;
+    }
   }
 
   // Draw to canvas
@@ -278,7 +483,11 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE) {
       if (p === 0) continue;
       if (p === 1) c.fillStyle = `rgb(${r},${g},${b})`;
       else if (p === 2 || p === 4) c.fillStyle = `rgb(${armColor[0]},${armColor[1]},${armColor[2]})`;
-      else c.fillStyle = `rgb(${highlight[0]},${highlight[1]},${highlight[2]})`;
+      else if (p === 3) c.fillStyle = `rgb(${highlight[0]},${highlight[1]},${highlight[2]})`;
+      else if (p === 5) {
+        const wc = weapon === 'goo' ? highlight : weaponColor;
+        c.fillStyle = `rgb(${wc[0]},${wc[1]},${wc[2]})`;
+      }
       c.fillRect(x * scale, y * scale, Math.ceil(scale), Math.ceil(scale));
     }
   }
