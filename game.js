@@ -37,6 +37,7 @@ const SLUG_BASE_GRID = 24;    // 24x24 for sharper features and weapons
 const INITIAL_PATCH_SIZE = 3;  // Smaller starting groups = distinct warbands
 const TOTAL_SLUGS = 4;
 const TRAITS_PER_SLUG = 7;
+const MAX_SLUGS_PER_PLAYER = 10;
 const POINTS_BUDGET = 35;
 
 // Species IDs: 0 = empty, 1–4 = the 4 active slugs
@@ -66,7 +67,6 @@ let replayMode = false;
 let replayFrame = 0;
 
 // Battle effects (driven by grid state)
-let projectiles = [];   // { x, y, dx, dy, speciesId, life }
 let deathEffects = [];  // { gx, gy, progress }
 let birthEffects = [];  // { gx, gy, speciesId, progress }
 let prevGridForEffects = null;
@@ -232,7 +232,7 @@ const FRAME_COUNT = 4;
 function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE, frameId = 0) {
   const v = (id) => attrs[id] ?? 5;
   const S = SLUG_BASE_GRID;
-  const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight, 4=arm, 5=weapon
+  const pix = Array(S).fill(null).map(() => Array(S).fill(0)); // 0=transparent, 1=body, 2=dark, 3=highlight, 4=arm, 5=weapon, 6=eye
 
   const topAttrs = Object.entries(attrs || {})
     .filter(([, val]) => val > 0)
@@ -381,58 +381,50 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE, f
     }
   }
 
-  // ─── Variable antenna: length and style ───
+  // ─── Antenna: thick, prominent stalks ───
   const longAntenna = v('curiosity') >= 7 || v('intelligence') >= 7;
   const singleAntenna = hasCunning;
-  const c7 = scaleCoord(7), c8 = scaleCoord(8), c5 = scaleCoord(5), c10 = scaleCoord(10);
-  const c6 = scaleCoord(6), c9 = scaleCoord(9);
+  const c5 = scaleCoord(5), c6 = scaleCoord(6), c7 = scaleCoord(7), c8 = scaleCoord(8);
+  const c9 = scaleCoord(9), c10 = scaleCoord(10);
   if (singleAntenna) {
-    pix[0][c7] = 2; pix[0][c8] = 2; pix[1][c7] = 1; pix[1][c8] = 1;
+    pix[0][c7] = 2; pix[0][c8] = 2; pix[1][c7] = 2; pix[1][c8] = 2;
+    if (c7 > 0) pix[0][c7-1] = 2; if (c8 < S-1) pix[0][c8+1] = 2;
     if (longAntenna) { pix[0][c6] = 2; pix[0][c9] = 2; pix[0][c5] = 2; pix[0][c10] = 2; }
   } else {
-    const l = Math.floor(S/2) - 1, r = Math.floor(S/2) + 2;
-    pix[0][l] = 2; pix[0][r] = 2; pix[1][l] = 1; pix[1][r] = 1;
-    pix[0][Math.max(0,l-1)] = 2; pix[0][Math.min(S-1,r+1)] = 2;
-    if (longAntenna) { pix[0][Math.max(0,l-2)] = 2; pix[0][Math.min(S-1,r+2)] = 2; }
+    const l = Math.floor(S/2) - 2, r = Math.floor(S/2) + 3;
+    for (let row = 0; row <= 2; row++) {
+      if (l >= 0) pix[row][l] = 2; if (l+1 < S) pix[row][l+1] = 2;
+      if (r >= 0) pix[row][r] = 2; if (r-1 >= 0) pix[row][r-1] = 2;
+    }
+    if (longAntenna) { pix[0][Math.max(0,l-1)] = 2; pix[0][Math.min(S-1,r+1)] = 2; }
   }
 
-  // ─── Arms: position varies (raised for combat traits or combat frame) ───
+  // ─── Arms: thick, obvious limbs ───
   const armsRaised = isDeath ? false : (isCombat || determined || weapon);
   const armRow = armsRaised ? scaleCoord(5) : scaleCoord(7);
-  const armL0 = scaleCoord(0), armL1 = scaleCoord(1), armR0 = scaleCoord(14), armR1 = scaleCoord(15);
-  pix[armRow][armL0] = 4; pix[armRow][armL1] = 4; pix[armRow+1][armL0] = 4;
-  pix[armRow][armR0] = 4; pix[armRow][armR1] = 4; pix[armRow+1][armR1] = 4;
-  if ((bodyShape === 'blocky' || bodyShape === 'thick') && armRow + 2 < S) {
-    pix[armRow+2][armL0] = 4; pix[armRow+2][armR1] = 4;
+  for (let rr = armRow; rr <= armRow + 2 && rr < S; rr++) {
+    pix[rr][0] = 4; pix[rr][1] = 4; pix[rr][2] = 4;
+    pix[rr][S-1] = 4; pix[rr][S-2] = 4; pix[rr][S-3] = 4;
   }
 
-  // ─── Eyes: size and style ───
-  const eyeColL = hasCunning ? scaleCoord(4) : scaleCoord(3);
-  const eyeColR = hasCunning ? scaleCoord(11) : scaleCoord(12);
-  const eyeVal = 2;
+  // ─── Eyes: large, white for visibility ───
+  const eyeColL = scaleCoord(3), eyeColR = scaleCoord(11);
   const eyeRow = scaleCoord(2);
-  if (bigEyes) {
-    for (let dy = 0; dy <= 1; dy++)
-      for (let dx = 0; dx <= 1; dx++) {
-        if (eyeRow+dy < S && eyeColL+dx < S) pix[eyeRow+dy][eyeColL+dx] = eyeVal;
-        if (eyeRow+dy < S && eyeColR+dx < S) pix[eyeRow+dy][eyeColR+dx] = eyeVal;
-      }
-    if (hasCharisma && eyeRow < S) pix[eyeRow][eyeColL] = 0;
-  } else {
-    pix[eyeRow][eyeColL] = eyeVal; if (eyeColL+1 < S) pix[eyeRow][eyeColL+1] = eyeVal;
-    pix[eyeRow][eyeColR] = eyeVal; if (eyeColR+1 < S) pix[eyeRow][eyeColR+1] = eyeVal;
+  const eyeSize = bigEyes ? 3 : 2;
+  for (let dy = 0; dy < eyeSize && eyeRow + dy < S; dy++) {
+    for (let dx = 0; dx < eyeSize; dx++) {
+      if (eyeColL + dx < S) pix[eyeRow + dy][eyeColL + dx] = 6;
+      if (eyeColR + dx < S) pix[eyeRow + dy][eyeColR + dx] = 6;
+    }
   }
+  if (hasCharisma && eyeRow < S) pix[eyeRow][eyeColL] = 0; // sparkle
 
-  // ─── Expression ───
+  // ─── Expression: bold mouth, always visible ───
   const mouthRow = bodyShape === 'compact' ? scaleCoord(5) : scaleCoord(6);
-  const m5 = scaleCoord(5), m10 = scaleCoord(10), m6 = scaleCoord(6), m7 = scaleCoord(7), m8 = scaleCoord(8), m9 = scaleCoord(9);
-  if (hasCharisma && mouthRow < S) {
-    for (let mx = m5; mx <= m10 && mx < S; mx++) pix[mouthRow][mx] = 2;
-  } else if (determined || hasToughness) {
-    for (let mx = m6; mx <= m9 && mx < S; mx++) pix[mouthRow][mx] = 2;
-  } else if (hasCunning) {
-    if (mouthRow < S && m7 < S) pix[mouthRow][m7] = 2;
-    if (mouthRow < S && m8 < S) pix[mouthRow][m8] = 2;
+  const m4 = scaleCoord(4), m11 = scaleCoord(11);
+  for (let mx = m4; mx <= m11 && mx < S; mx++) pix[mouthRow][mx] = 2;
+  if (mouthRow + 1 < S && hasCharisma) {
+    for (let mx = m4; mx <= m11 && mx < S; mx++) pix[mouthRow + 1][mx] = 2; // wider smile
   }
 
   // Regeneration / tough spots
@@ -459,52 +451,53 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE, f
   const highlight = hasSliminess
     ? [Math.min(255, r + 60), Math.min(255, g + 60), Math.min(255, b + 60)]
     : [Math.min(255, r + 40), Math.min(255, g + 40), Math.min(255, b + 40)];
-  const weaponColor = [Math.floor(r * 0.6), Math.floor(g * 0.6), Math.floor(b * 0.6)];
+  const weaponColor = [Math.floor(r * 0.5), Math.floor(g * 0.5), Math.floor(b * 0.5)];
 
-  // ─── Pixel weapons (held in right arm, drawn last; hidden in death frame) ───
+  // ─── Pixel weapons: larger, more visible ───
   if (weapon && !isDeath) {
-    const wx = scaleCoord(12); const wy = armRow;
+    const wx = scaleCoord(11); const wy = armRow;
     if (weapon === 'sword') {
-      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
-      pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5;
-      pix[wy-1][wx+1] = 5;  // crossguard
-    } else if (weapon === 'club') {
-      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5;
-      pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5; pix[wy+4][wx+1] = 5;
-    } else if (weapon === 'dagger') {
-      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
-    } else if (weapon === 'spear') {
-      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
-      pix[wy+3][wx+1] = 5; pix[wy+4][wx+1] = 5; pix[wy+5][wx+1] = 5;
-    } else if (weapon === 'scepter') {
-      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
-      pix[wy+3][wx] = 5; pix[wy+3][wx+1] = 5; pix[wy+3][wx+2] = 5;  // orb
-    } else if (weapon === 'staff') {
-      pix[wy][wx+1] = 5; pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5;
-      pix[wy+3][wx+1] = 5; pix[wy+4][wx+1] = 5;
-      pix[wy+2][wx] = 5; pix[wy+2][wx+2] = 5;  // node
-    } else if (weapon === 'goo') {
+      for (let i = 0; i <= 5; i++) pix[wy+i][wx+1] = 5;
       pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
       pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5;
-      pix[wy+2][wx+1] = 5;  // blob
+    } else if (weapon === 'club') {
+      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
+      pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5;
+      for (let i = 2; i <= 5; i++) pix[wy+i][wx+1] = 5;
+    } else if (weapon === 'dagger') {
+      for (let i = 0; i <= 3; i++) pix[wy+i][wx+1] = 5;
+      pix[wy][wx] = 5; pix[wy][wx+2] = 5;
+    } else if (weapon === 'spear') {
+      for (let i = 0; i <= 6; i++) pix[wy+i][wx+1] = 5;
+      pix[wy][wx] = 5; pix[wy][wx+2] = 5;
+    } else if (weapon === 'scepter') {
+      for (let i = 0; i <= 4; i++) pix[wy+i][wx+1] = 5;
+      pix[wy+4][wx] = 5; pix[wy+4][wx+1] = 5; pix[wy+4][wx+2] = 5;
+    } else if (weapon === 'staff') {
+      for (let i = 0; i <= 5; i++) pix[wy+i][wx+1] = 5;
+      pix[wy+3][wx] = 5; pix[wy+3][wx+2] = 5;
+    } else if (weapon === 'goo') {
+      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5; pix[wy][wx+3] = 5;
+      pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5; pix[wy+1][wx+3] = 5;
+      pix[wy+2][wx+1] = 5; pix[wy+2][wx+2] = 5;
     } else if (weapon === 'mace') {
       pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
-      pix[wy+1][wx+1] = 5; pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5;
+      pix[wy+1][wx+1] = 5; for (let i = 2; i <= 5; i++) pix[wy+i][wx+1] = 5;
     } else if (weapon === 'shield') {
-      const sx = scaleCoord(1);  // shield on left arm
-      pix[armRow][sx] = 5; pix[armRow][sx+1] = 5;
+      const sx = 1;
+      pix[armRow][sx] = 5; pix[armRow][sx+1] = 5; pix[armRow][sx+2] = 5;
       pix[armRow+1][sx] = 5; pix[armRow+1][sx+1] = 5; pix[armRow+1][sx+2] = 5;
-      pix[armRow+2][sx+1] = 5; pix[armRow+2][sx+2] = 5;
+      pix[armRow+2][sx] = 5; pix[armRow+2][sx+1] = 5; pix[armRow+2][sx+2] = 5;
     } else if (weapon === 'branch') {
-      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5;
-      pix[wy+2][wx+1] = 5; pix[wy+3][wx+2] = 5;
+      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5;
+      pix[wy+2][wx+1] = 5; pix[wy+3][wx+1] = 5; pix[wy+4][wx+2] = 5;
     } else if (weapon === 'lantern') {
-      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5;
-      pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 3; pix[wy+1][wx+2] = 5;  // glow center
-      pix[wy+2][wx+1] = 5;
+      pix[wy][wx] = 5; pix[wy][wx+1] = 5; pix[wy][wx+2] = 5; pix[wy][wx+3] = 5;
+      pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 3; pix[wy+1][wx+2] = 3; pix[wy+1][wx+3] = 5;
+      pix[wy+2][wx+1] = 5; pix[wy+2][wx+2] = 5;
     } else if (weapon === 'vine') {
-      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5;
-      pix[wy+2][wx+2] = 5; pix[wy+3][wx+1] = 5;
+      pix[wy][wx+1] = 5; pix[wy+1][wx] = 5; pix[wy+1][wx+1] = 5; pix[wy+1][wx+2] = 5;
+      pix[wy+2][wx+2] = 5; pix[wy+3][wx+1] = 5; pix[wy+4][wx+1] = 5;
     }
   }
 
@@ -516,6 +509,7 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE, f
   const scale = outputSize / S;
   const armColor = dark;
 
+  const eyeColor = [255, 255, 255];
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       const p = pix[y][x];
@@ -527,6 +521,7 @@ function generateSlugPixelArt(attrs, baseColor, outputSize = SLUG_SPRITE_SIZE, f
         const wc = weapon === 'goo' ? highlight : weaponColor;
         c.fillStyle = `rgb(${wc[0]},${wc[1]},${wc[2]})`;
       }
+      else if (p === 6) c.fillStyle = `rgb(${eyeColor[0]},${eyeColor[1]},${eyeColor[2]})`;
       c.fillRect(x * scale, y * scale, Math.ceil(scale), Math.ceil(scale));
     }
   }
@@ -754,6 +749,21 @@ function findWarbands(displayGrid) {
   return warbands;
 }
 
+// Cap to max slugs per player: keep top 10 warbands per species by cell count (score)
+function capWarbandsPerPlayer(warbands) {
+  const bySpecies = {};
+  for (const wb of warbands) {
+    if (!bySpecies[wb.speciesId]) bySpecies[wb.speciesId] = [];
+    bySpecies[wb.speciesId].push(wb);
+  }
+  const result = [];
+  for (const list of Object.values(bySpecies)) {
+    list.sort((a, b) => b.count - a.count); // largest first
+    result.push(...list.slice(0, MAX_SLUGS_PER_PLAYER));
+  }
+  return result;
+}
+
 // Check if warband is adjacent to enemy (for combat animation)
 function warbandInCombat(wb, displayGrid) {
   const dirs = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
@@ -835,8 +845,9 @@ function render(displayGrid = grid, effects = true) {
     }
   }
 
-  // ─── Draw slug warbands (one anthropomorphic slug per cluster) ───
-  const warbands = findWarbands(displayGrid);
+  // ─── Draw slug warbands (one anthropomorphic slug per cluster, max 10 per player) ───
+  let warbands = findWarbands(displayGrid);
+  warbands = capWarbandsPerPlayer(warbands);
   ctx.imageSmoothingEnabled = false;
 
   const minUnitSize = 24;
@@ -875,19 +886,6 @@ function render(displayGrid = grid, effects = true) {
     ctx.restore();
   }
 
-  // Projectiles (slugs at war - projectiles between warbands)
-  if (effects && projectiles.length > 0) {
-    for (const p of projectiles) {
-      const [r, g, b] = COLORS[p.speciesId] || COLORS[0];
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.shadowColor = `rgb(${Math.min(255,r+80)},${Math.min(255,g+80)},${Math.min(255,b+80)})`;
-      ctx.shadowBlur = 6;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-    }
-  }
 }
 
 const SPECIES_COLORS = ['#ff6b9d', '#6b9dff', '#ffb86b', '#6bff9d'];
@@ -920,48 +918,7 @@ function updateSimUI(displayGrid, year) {
   ).join('');
 }
 
-// Spawn projectiles from cells adjacent to enemies (visual only)
-function spawnProjectiles() {
-  const dirs = [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]];
-  for (let y = 0; y < GRID_H; y++) {
-    for (let x = 0; x < GRID_W; x++) {
-      const mySpecies = grid[y][x];
-      if (mySpecies === 0) continue;
-      for (const [dx, dy] of dirs) {
-        const nx = (x + dx + GRID_W) % GRID_W;
-        const ny = (y + dy + GRID_H) % GRID_H;
-        const neighbor = grid[ny][nx];
-        if (neighbor > 0 && neighbor !== mySpecies && Math.random() < 0.04) {
-          const { x: sx, y: sy } = cellToPixel(x, y);
-          const { x: tx, y: ty } = cellToPixel(nx, ny);
-          const cx = sx + CELL_SIZE/2;
-          const cy = sy + CELL_SIZE/2;
-          const tcxx = tx + CELL_SIZE/2;
-          const tcy = ty + CELL_SIZE/2;
-          const dist = Math.hypot(tcxx - cx, tcy - cy) || 1;
-          projectiles.push({
-            x: cx, y: cy,
-            dx: ((tcxx - cx) / dist) * 12,
-            dy: ((tcy - cy) / dist) * 12,
-            speciesId: mySpecies,
-            life: 1
-          });
-          break; // one projectile per cell per frame
-        }
-      }
-    }
-  }
-}
-
 function updateBattleEffects(dt) {
-  // Update projectiles
-  projectiles = projectiles.filter(p => {
-    p.x += p.dx;
-    p.y += p.dy;
-    p.life -= dt * 2;
-    return p.life > 0;
-  });
-
   // Update death effects
   deathEffects = deathEffects.filter(d => {
     d.progress += dt * 3;
@@ -1017,7 +974,6 @@ function simLoop(timestamp = 0) {
       }
       lastStepTime = timestamp;
     }
-    spawnProjectiles();
     updateBattleEffects(0.016); // ~60fps
     render(grid, true);
     updateSimUI(grid, generation);
@@ -1208,7 +1164,6 @@ document.getElementById('btn-confirm-start').addEventListener('click', () => {
   lastStepTime = 0;
   replayMode = false;
   document.getElementById('replayStatus').textContent = '';
-  projectiles = [];
   deathEffects = [];
   birthEffects = [];
 
@@ -1256,7 +1211,6 @@ document.getElementById('btn-replay').addEventListener('click', () => {
   replayFrame = 0;
   lastStepTime = 0;
   simRunning = true;
-  projectiles = [];
   deathEffects = [];
   birthEffects = [];
   document.getElementById('replayStatus').textContent = '';
