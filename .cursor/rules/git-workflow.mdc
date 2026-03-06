@@ -1,0 +1,33 @@
+---
+description: Git branching, versioning, and commit workflow for snakeSlug
+alwaysApply: true
+---
+
+# Git Workflow — snakeSlug
+
+## Branching
+- Use feature branches for all changes: `feature/short-description` or `fix/short-description`
+- Delete branches after merging to main
+- Never commit directly to main; work on a branch, then merge
+
+## Versioning (package.json)
+- Follow semantic versioning: MAJOR.MINOR.PATCH
+- **PATCH** (1.0.0 → 1.0.1): Bug fixes, small tweaks
+- **MINOR** (1.0.0 → 1.1.0): New features, non-breaking changes
+- **MAJOR** (1.0.0 → 2.0.0): Breaking changes
+- Bump version in `package.json` when committing changes that warrant a release
+
+## Commits
+- Use clear, descriptive messages: `Add scoreboard UI`, `Fix collision detection at edges`, `Bump to 1.1.0`
+- Prefer imperative mood: "Add" not "Added"
+
+## Tags
+- Add git tags for releases: `v1.0.0`, `v1.1.0`
+- Tag after merging to main when version bumps
+
+## Workflow
+1. Create feature branch from main
+2. Make changes and bump version if appropriate
+3. Commit with clear message
+4. Push branch automatically
+5. After merge to main: delete the branch, add tag if version bumped
